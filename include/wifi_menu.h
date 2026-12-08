@@ -14,7 +14,8 @@ public:
     void startScan(const char* notice = "");
     void update();
     void handleKey(Keypad::Key key, bool shifted);
-    void draw(Adafruit_GFX& display, bool keypadReady) const;
+    void handleTap(int x, int y);
+    void draw(Adafruit_GFX& display) const;
     void printStatus() const;
     Page page() const { return page_; }
     bool takeRedraw();
@@ -39,6 +40,7 @@ private:
     void abortConnection(const char* notice);
     void forgetProfile();
     void handlePasswordKey(Keypad::Key key, bool shifted);
+    char passwordCharacter(Keypad::Key key, bool shifted) const;
     void clearPassword();
     void openNetworks(const char* notice);
 

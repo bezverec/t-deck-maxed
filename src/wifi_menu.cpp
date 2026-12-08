@@ -6,10 +6,40 @@
 #include <ctype.h>
 #include <esp_wifi.h>
 
+#include "ui_layout.h"
+
 namespace {
 constexpr int Left = 12;
 constexpr char ProfileNamespace[] = "tdeck-wifi";
 constexpr char ProfileKey[] = "profile-v1";
+constexpr Ui::Rect Previous{12, 271, 46, 32};
+constexpr Ui::Rect Next{64, 271, 46, 32};
+constexpr Ui::Rect Scan{116, 271, 46, 32};
+constexpr Ui::Rect ForgetFromList{168, 271, 60, 32};
+constexpr Ui::Rect Case{12, 206, 45, 28};
+constexpr Ui::Rect Symbols{61, 206, 45, 28};
+constexpr Ui::Rect Space{110, 206, 68, 28};
+constexpr Ui::Rect Zero{182, 206, 46, 28};
+constexpr Ui::Rect Back{12, 265, 100, 34};
+constexpr Ui::Rect Join{128, 265, 100, 34};
+constexpr Ui::Rect Rescan{12, 163, 104, 32};
+constexpr Ui::Rect Disconnect{124, 163, 104, 32};
+constexpr Ui::Rect Forget{12, 205, 216, 32};
+
+Ui::Rect networkRow(int row)
+{
+    return {Left, 63 + row * 31, 216, 28};
+}
+
+Ui::Rect passwordCell(int row, int column)
+{
+    return {Left + column * 22, 111 + row * 29, 19, 26};
+}
+
+Keypad::Key passwordKey(int row, int column)
+{
+    return Keypad::decode((row + 1) * Board::KeypadColumns - column);
+}
 
 struct SavedProfile {
     char ssid[33];
@@ -150,7 +180,7 @@ void WifiMenu::finishScan(int16_t count)
     if (count < 0) {
         // Reset the scan state after an SDK timeout so that R can try again.
         WiFi.mode(WIFI_OFF);
-        openNetworks("Scan failed. Press R to retry.");
+        openNetworks("Scan failed. Try again.");
         Serial.println("Wi-Fi scan failed");
     } else {
         openNetworks(networks_.empty() ? "No networks found." : notice_);
@@ -296,6 +326,18 @@ void WifiMenu::forgetProfile()
     redraw_ = true;
 }
 
+char WifiMenu::passwordCharacter(Keypad::Key key, bool shifted) const
+{
+    if (input_ == Input::Symbols || input_ == Input::Extra) {
+        return input_ == Input::Symbols ? key.symbol : key.extra;
+    }
+    if (shifted) {
+        return key.symbol;
+    }
+    return input_ == Input::Upper ? static_cast<char>(toupper(static_cast<unsigned char>(key.normal))) :
+                                    key.normal;
+}
+
 void WifiMenu::handlePasswordKey(Keypad::Key key, bool shifted)
 {
     const char ch = key.normal;
@@ -327,15 +369,8 @@ void WifiMenu::handlePasswordKey(Keypad::Key key, bool shifted)
     case Keypad::Sym:
         input_ = (input_ == Input::Symbols || input_ == Input::Extra) ? Input::Lower : Input::Symbols;
         break;
-    default:
-        char typed = ch;
-        if (input_ == Input::Symbols || input_ == Input::Extra) {
-            typed = input_ == Input::Symbols ? key.symbol : key.extra;
-        } else if (shifted) {
-            typed = key.symbol;
-        } else if (input_ == Input::Upper) {
-            typed = static_cast<char>(toupper(static_cast<unsigned char>(ch)));
-        }
+    default: {
+        const char typed = passwordCharacter(key, shifted);
         if (typed < ' ' || typed > '~') {
             return;
         }
@@ -347,6 +382,7 @@ void WifiMenu::handlePasswordKey(Keypad::Key key, bool shifted)
             notice_ = "";
         }
         break;
+    }
     }
     redraw_ = true;
 }
@@ -413,14 +449,82 @@ bool WifiMenu::takeRedraw()
     return pending;
 }
 
-void WifiMenu::draw(Adafruit_GFX& display, bool keypadReady) const
+void WifiMenu::handleTap(int x, int y)
 {
-    display.setTextSize(2);
-    line(display, 12, "Wi-Fi");
-    display.drawFastHLine(Left, 35, display.width() - 2 * Left, GxEPD_BLACK);
+    switch (page_) {
+    case Page::Scanning:
+        return;
+    case Page::Networks: {
+        const int count = static_cast<int>(networks_.size());
+        for (int row = 0; row < RowsPerPage && firstVisible_ + row < count; ++row) {
+            if (networkRow(row).contains(x, y)) {
+                selected_ = firstVisible_ + row;
+                selectNetwork();
+                return;
+            }
+        }
+        if (Scan.contains(x, y)) {
+            startScan();
+        } else if (ForgetFromList.contains(x, y)) {
+            forgetProfile();
+        } else if (Previous.contains(x, y) && firstVisible_ > 0) {
+            selected_ = firstVisible_ = std::max(0, firstVisible_ - RowsPerPage);
+            redraw_ = true;
+        } else if (Next.contains(x, y) && firstVisible_ + RowsPerPage < count) {
+            firstVisible_ += RowsPerPage;
+            selected_ = firstVisible_;
+            redraw_ = true;
+        }
+        return;
+    }
+    case Page::Password:
+        if (Back.contains(x, y)) {
+            handlePasswordKey({Keypad::Delete, 0, 0}, true);
+        } else if (Join.contains(x, y)) {
+            handlePasswordKey({Keypad::Enter, 0, 0}, false);
+        } else if (Case.contains(x, y)) {
+            handlePasswordKey({Keypad::Alt, 0, 0}, false);
+        } else if (Symbols.contains(x, y)) {
+            handlePasswordKey({Keypad::Sym, 0, 0}, false);
+        } else if (Space.contains(x, y)) {
+            handlePasswordKey({' ', ' ', ' '}, false);
+        } else if (Zero.contains(x, y)) {
+            handlePasswordKey({'0', '0', '0'}, false);
+        } else {
+            for (int row = 0; row < 3; ++row) {
+                for (int column = 0; column < Board::KeypadColumns; ++column) {
+                    const Keypad::Key key = passwordKey(row, column);
+                    if (key.normal != Keypad::Alt && key.normal != Keypad::Enter &&
+                        passwordCell(row, column).contains(x, y)) {
+                        handlePasswordKey(key, false);
+                        return;
+                    }
+                }
+            }
+        }
+        return;
+    case Page::Connecting:
+        if (Back.contains(x, y)) {
+            handleKey({Keypad::Delete, 0, 0}, false);
+        }
+        return;
+    case Page::Connected:
+        if (Rescan.contains(x, y)) {
+            startScan();
+        } else if (Disconnect.contains(x, y)) {
+            handleKey({Keypad::Delete, 0, 0}, false);
+        } else if (Forget.contains(x, y)) {
+            forgetProfile();
+        }
+        return;
+    }
+}
+
+void WifiMenu::draw(Adafruit_GFX& display) const
+{
     display.setTextSize(1);
-    line(display, 268, notice_);
-    display.drawFastHLine(Left, 286, display.width() - 2 * Left, GxEPD_BLACK);
+    const int noticeY = page_ == Page::Networks ? 251 : 246;
+    line(display, noticeY, notice_);
 
     const bool haveSelection = !networks_.empty();
     switch (page_) {
@@ -436,62 +540,73 @@ void WifiMenu::draw(Adafruit_GFX& display, bool keypadReady) const
         for (int i = firstVisible_; i < static_cast<int>(networks_.size()) &&
                                   i < firstVisible_ + RowsPerPage; ++i) {
             const Network& network = networks_[i];
-            const int y = 63 + (i - firstVisible_) * 31;
+            const Ui::Rect row = networkRow(i - firstVisible_);
             if (i == selected_) {
-                display.fillRect(Left, y, display.width() - 2 * Left, 28, GxEPD_BLACK);
+                display.fillRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
                 display.setTextColor(GxEPD_WHITE);
+            } else {
+                display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
             }
-            display.setCursor(Left + 5, y + 4);
+            display.setCursor(Left + 5, row.y + 4);
             display.print(displayName(network.ssid, 33));
-            display.setCursor(Left + 5, y + 16);
+            display.setCursor(Left + 5, row.y + 16);
             display.printf("%s   %d dBm", authLabel(network.auth), static_cast<int>(network.rssi));
             display.setTextColor(GxEPD_BLACK);
         }
-        line(display, 294, "W/S Move   Enter Select");
-        line(display, 307, "R Scan   D Tests   F Forget");
+        if (firstVisible_ > 0) {
+            Ui::button(display, Previous, "Prev");
+        }
+        if (firstVisible_ + RowsPerPage < static_cast<int>(networks_.size())) {
+            Ui::button(display, Next, "Next");
+        }
+        Ui::button(display, Scan, "Scan");
+        Ui::button(display, ForgetFromList, "Forget");
+        line(display, 309, "W/S Move  Enter Select  H Home");
         break;
     case Page::Password: {
         const Network& network = networks_[selected_];
         line(display, 52, displayName(network.ssid, 36));
-        line(display, 78, "Wi-Fi password");
-        String mask;
-        if (passwordLength_ > 30) {
-            mask = "...";
-        }
-        for (size_t i = 0; i < passwordLength_ && i < 30; ++i) {
+        String mask = passwordLength_ > 29 ? "..." : "";
+        for (size_t i = 0; i < passwordLength_ && i < 29; ++i) {
             mask += '*';
         }
-        display.drawRect(Left, 96, display.width() - 2 * Left, 28, GxEPD_BLACK);
-        display.setCursor(Left + 5, 106);
-        display.print(mask);
-        line(display, 136, String(passwordLength_) + " characters");
+        display.drawRect(Left, 67, display.width() - 2 * Left, 22, GxEPD_BLACK);
+        line(display, 74, passwordLength_ ? " " + mask : " Wi-Fi password");
+        const char* mode = "";
         switch (input_) {
-        case Input::Lower: line(display, 153, "Mode: abc"); break;
-        case Input::Upper: line(display, 153, "Mode: ABC"); break;
-        case Input::Symbols:
-            line(display, 153, "Mode: 123 / symbols");
-            line(display, 183, "Q-P: #123()_-+@");
-            line(display, 196, "A-L: *456/:;'\"");
-            line(display, 209, "Z-$: 789?!,.=  Mic: 0");
-            break;
-        case Input::Extra:
-            line(display, 153, "Mode: more symbols");
-            line(display, 183, "Q-P: %&<>[\\]^{}");
-            line(display, 196, "A-L: |`~$12345");
-            line(display, 209, "Z-$: 67890!?+  Mic: 0");
-            break;
+        case Input::Lower: mode = "abc"; break;
+        case Input::Upper: mode = "ABC"; break;
+        case Input::Symbols: mode = "123 / symbols"; break;
+        case Input::Extra: mode = "More symbols"; break;
         }
-        line(display, 231, "Alt Case / next symbol set");
-        line(display, 245, "Sym Numbers and symbols");
-        line(display, 294, "Enter Connect   Del Erase");
-        line(display, 307, "Shift+Del Back");
+        line(display, 96, String(mode) + "  |  " + String(passwordLength_) + " chars");
+        for (int row = 0; row < 3; ++row) {
+            for (int column = 0; column < Board::KeypadColumns; ++column) {
+                const Keypad::Key key = passwordKey(row, column);
+                const char label[] = {passwordCharacter(key, false), '\0'};
+                const char* text = label;
+                switch (key.normal) {
+                case Keypad::Delete: text = "<"; break;
+                case Keypad::Alt:
+                case Keypad::Enter: continue;  // Full-size buttons below the grid.
+                }
+                Ui::button(display, passwordCell(row, column), text);
+            }
+        }
+        Ui::button(display, Case, input_ == Input::Symbols || input_ == Input::Extra ? "More" : "Case");
+        Ui::button(display, Symbols, "Sym");
+        Ui::button(display, Space, "Space");
+        Ui::button(display, Zero, "0");
+        Ui::button(display, Back, "Back");
+        Ui::button(display, Join, "Join");
+        line(display, 309, "Alt Case/More  Sym Symbols");
         break;
     }
     case Page::Connecting:
         line(display, 55, displayName(activeSsid_.c_str(), 36));
         line(display, 86, usingSavedProfile_ ? "Connecting to saved network..." :
                                               "Connecting and waiting for IP...");
-        line(display, 294, "Del Cancel");
+        Ui::button(display, Back, "Cancel");
         break;
     case Page::Connected:
         line(display, 54, "Connected to");
@@ -500,11 +615,10 @@ void WifiMenu::draw(Adafruit_GFX& display, bool keypadReady) const
         display.setTextSize(2);
         line(display, 124, ip_.toString());
         display.setTextSize(1);
-        line(display, 294, "R Change network   D Diagnostics");
-        line(display, 307, "Del Disconnect   F Forget saved");
+        Ui::button(display, Rescan, "Scan");
+        Ui::button(display, Disconnect, "Disconnect");
+        Ui::button(display, Forget, "Forget saved network");
+        line(display, 309, "R Scan  Del Disconnect  F Forget");
         break;
-    }
-    if (!keypadReady) {
-        line(display, 254, "Keypad unavailable. USB: r");
     }
 }

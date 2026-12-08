@@ -1,0 +1,357 @@
+#include "device_settings.h"
+
+#include <Arduino.h>
+#include <GxEPD2.h>
+#include <Preferences.h>
+#include <Wire.h>
+#include <algorithm>
+
+#include "board_io.h"
+#include "board_pins.h"
+#include "keypad_layout.h"
+#include "ui_layout.h"
+
+namespace {
+constexpr char SettingsNamespace[] = "tdeck-ui";
+constexpr char SettingsKey[] = "settings-v1";
+constexpr uint8_t DisplayPwm = 0;
+constexpr uint8_t KeyboardPwm = 1;
+constexpr uint32_t PwmFrequency = 5000;
+constexpr uint8_t PwmBits = 8;
+constexpr uint8_t BrightnessStep = 10;
+
+constexpr uint8_t Standby = 0x40;
+constexpr uint8_t ErmLibrary = 1;
+constexpr uint8_t FeedbackEffect = 3;  // Strong click at 30%.
+constexpr uint8_t TestEffect = 11;     // Double click at 60%.
+constexpr uint32_t EffectTimeoutMs = 600;
+
+Ui::Rect settingsRow(int row)
+{
+    return {12, 45 + row * 38, 216, 34};
+}
+
+Ui::Rect decrease(Ui::Rect row)
+{
+    return {row.x + 121, row.y + 3, 26, 30};
+}
+
+Ui::Rect increase(Ui::Rect row)
+{
+    return {row.x + 187, row.y + 3, 26, 30};
+}
+
+uint32_t brightnessDuty(uint8_t percent)
+{
+    return (percent * 255U + 50U) / 100U;
+}
+}
+
+void DeviceSettings::begin()
+{
+    Preferences storage;
+    uint8_t stored[4] = {};
+    if (storage.begin(SettingsNamespace) && storage.isKey(SettingsKey)) {
+        const size_t size = storage.getBytes(SettingsKey, stored, sizeof(stored));
+        if ((size == 3 || size == sizeof(stored)) && stored[0] <= 100 &&
+            stored[1] <= 100 && stored[2] <= 1) {
+            const auto timeMode = stored[3] < static_cast<uint8_t>(DeviceClock::Mode::Count) ?
+                                  static_cast<DeviceClock::Mode>(stored[3]) : DeviceClock::Mode::Auto;
+            values_ = {stored[0], stored[1], stored[2] != 0, timeMode};
+        }
+    }
+    saved_ = values_;
+    DeviceClock::setMode(values_.timeMode);
+
+    ledcSetup(DisplayPwm, PwmFrequency, PwmBits);
+    ledcSetup(KeyboardPwm, PwmFrequency, PwmBits);
+    applyLights();
+    ledcAttachPin(Board::DisplayLight, DisplayPwm);
+    ledcAttachPin(Board::KeyboardLight, KeyboardPwm);
+
+    BoardIO::setExpanderOutput(Board::MotorEnable, false);
+    if (values_.vibrations) {
+        enableMotor();
+    }
+    printStatus();
+}
+
+void DeviceSettings::open()
+{
+    row_ = DisplayLight;
+    notice_ = "";
+    redraw_ = true;
+}
+
+void DeviceSettings::applyLights() const
+{
+    ledcWrite(DisplayPwm, brightnessDuty(values_.display));
+    ledcWrite(KeyboardPwm, brightnessDuty(values_.keyboard));
+}
+
+bool DeviceSettings::save()
+{
+    if (values_.display == saved_.display && values_.keyboard == saved_.keyboard &&
+        values_.vibrations == saved_.vibrations && values_.timeMode == saved_.timeMode) {
+        return true;
+    }
+
+    const uint8_t stored[] = {values_.display, values_.keyboard,
+                              static_cast<uint8_t>(values_.vibrations),
+                              static_cast<uint8_t>(values_.timeMode)};
+    Preferences storage;
+    if (!storage.begin(SettingsNamespace) ||
+        storage.putBytes(SettingsKey, stored, sizeof(stored)) != sizeof(stored)) {
+        notice_ = "Save failed. Try leaving again.";
+        redraw_ = true;
+        Serial.println("Device settings save failed.");
+        return false;
+    }
+    saved_ = values_;
+    Serial.println("Device settings saved.");
+    return true;
+}
+
+bool DeviceSettings::enableMotor()
+{
+    if (!BoardIO::setExpanderOutput(Board::MotorEnable, true)) {
+        return false;
+    }
+    delay(5);
+    if (!motor_.begin(&Wire)) {
+        BoardIO::writeExpanderPin(Board::MotorEnable, false);
+        return false;
+    }
+    motor_.selectLibrary(ErmLibrary);
+    motor_.setMode(Standby);
+    motorReady_ = true;
+    return true;
+}
+
+bool DeviceSettings::disableMotor()
+{
+    if (motorReady_) {
+        motor_.stop();
+        motor_.setMode(Standby);
+    }
+    playing_ = testing_ = motorReady_ = false;
+    return BoardIO::setExpanderOutput(Board::MotorEnable, false);
+}
+
+void DeviceSettings::setVibrations(bool enabled)
+{
+    if (enabled == values_.vibrations) {
+        return;
+    }
+    if (enabled && !enableMotor()) {
+        notice_ = "Vibration controller unavailable.";
+    } else {
+        values_.vibrations = enabled;
+        notice_ = "";
+        if (enabled) {
+            playFeedback();
+        } else if (!disableMotor()) {
+            notice_ = "Could not cut motor power.";
+        }
+    }
+    printStatus();
+}
+
+bool DeviceSettings::playEffect(uint8_t waveform, bool test)
+{
+    if (!values_.vibrations || !motorReady_) {
+        return false;
+    }
+    if (playing_) {
+        if (!test || testing_) {
+            return false;
+        }
+        motor_.stop();
+        playing_ = false;
+    }
+
+    motor_.setMode(DRV2605_MODE_INTTRIG);
+    delay(2);  // Allow the controller to wake from software standby.
+    motor_.setWaveform(0, waveform);
+    motor_.setWaveform(1, 0);
+    if (!BoardIO::writeRegister(Board::HapticAddress, DRV2605_REG_GO, 1) ||
+        BoardIO::readRegister(Board::HapticAddress, DRV2605_REG_GO) != 1) {
+        disableMotor();
+        return false;
+    }
+    started_ = millis();
+    playing_ = true;
+    testing_ = test;
+    return true;
+}
+
+void DeviceSettings::playFeedback()
+{
+    playEffect(FeedbackEffect, false);
+}
+
+void DeviceSettings::update()
+{
+    if (!playing_) {
+        return;
+    }
+    const int go = BoardIO::readRegister(Board::HapticAddress, DRV2605_REG_GO);
+    const bool complete = go == 0;
+    if (go > 0 && millis() - started_ < EffectTimeoutMs) {
+        return;
+    }
+
+    const bool wasTest = testing_;
+    playing_ = testing_ = false;
+    if (go < 0) {
+        disableMotor();
+    } else {
+        if (!complete) {
+            motor_.stop();
+        }
+        motor_.setMode(Standby);
+    }
+    if (wasTest) {
+        notice_ = complete ? "Vibration test complete." : "Vibration test interrupted.";
+        Serial.println(notice_);
+        redraw_ = true;
+    }
+}
+
+bool DeviceSettings::handleKey(char key)
+{
+    if (key == Keypad::Delete) {
+        return save();
+    }
+    if (key == 'w' || key == 's') {
+        const int next = row_ + (key == 'w' ? -1 : 1);
+        if (next >= 0 && next < RowCount) {
+            row_ = static_cast<Row>(next);
+            playFeedback();
+            redraw_ = true;
+        }
+        return false;
+    }
+    if (key != 'a' && key != 'd' && key != Keypad::Enter) {
+        return false;
+    }
+
+    if (row_ == DisplayLight || row_ == KeyboardLight) {
+        if (key == Keypad::Enter) {
+            return false;
+        }
+        uint8_t& level = row_ == DisplayLight ? values_.display : values_.keyboard;
+        const int step = key == 'a' ? -BrightnessStep : BrightnessStep;
+        const int next = std::max(0, std::min(100, level + step));
+        if (next != level) {
+            level = next;
+            applyLights();
+            playFeedback();
+            printStatus();
+        }
+    } else if (row_ == Vibrations) {
+        setVibrations(key == 'd' || (key == Keypad::Enter && !values_.vibrations));
+    } else if (row_ == TimeMode) {
+        const int count = static_cast<int>(DeviceClock::Mode::Count);
+        const int offset = key == 'a' ? count - 1 : 1;
+        values_.timeMode = static_cast<DeviceClock::Mode>((static_cast<int>(values_.timeMode) + offset) % count);
+        DeviceClock::setMode(values_.timeMode);
+        notice_ = "";
+        playFeedback();
+        DeviceClock::printStatus();
+    } else if (row_ == VibrationTest && key == Keypad::Enter && !testing_) {
+        if (!values_.vibrations) {
+            notice_ = "Turn vibrations on to test.";
+        } else if (playEffect(TestEffect, true)) {
+            notice_ = "Testing vibration...";
+            Serial.println(notice_);
+        } else {
+            notice_ = "Vibration controller unavailable.";
+        }
+    }
+    redraw_ = true;
+    return false;
+}
+
+bool DeviceSettings::takeRedraw()
+{
+    const bool pending = redraw_;
+    redraw_ = false;
+    return pending;
+}
+
+bool DeviceSettings::handleTap(int x, int y)
+{
+    for (int i = 0; i < RowCount; ++i) {
+        const Ui::Rect row = settingsRow(i);
+        if (!row.contains(x, y)) {
+            continue;
+        }
+        row_ = static_cast<Row>(i);
+        redraw_ = true;
+        if (row_ == NtpServers) {
+            return true;
+        }
+        if (row_ == DisplayLight || row_ == KeyboardLight) {
+            if (decrease(row).contains(x, y)) {
+                handleKey('a');
+            } else if (increase(row).contains(x, y)) {
+                handleKey('d');
+            }
+        } else {
+            handleKey(Keypad::Enter);
+        }
+        return false;
+    }
+    return false;
+}
+
+void DeviceSettings::draw(Adafruit_GFX& display) const
+{
+    constexpr int Left = 12;
+    const char* labels[] = {"Display light", "Keyboard light", "Vibrations", "Test vibration",
+                            "Time mode", "NTP servers"};
+    const String values[] = {
+        String(values_.display) + "%",
+        String(values_.keyboard) + "%",
+        values_.vibrations ? (motorReady_ ? "On" : "Unavailable") : "Off",
+        testing_ ? "Running" : "Test",
+        DeviceClock::modeLabel(values_.timeMode),
+        "Edit",
+    };
+
+    display.setTextSize(1);
+    for (int i = 0; i < RowCount; ++i) {
+        const Ui::Rect row = settingsRow(i);
+        display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
+        if (row_ == i) {
+            display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
+        }
+        display.setCursor(row.x + 12, row.y + 14);
+        display.print(labels[i]);
+        if (i == DisplayLight || i == KeyboardLight) {
+            Ui::button(display, decrease(row), "-");
+            Ui::button(display, increase(row), "+");
+            display.setCursor(row.x + 167 - 3 * static_cast<int>(values[i].length()), row.y + 14);
+            display.print(values[i]);
+        } else {
+            Ui::button(display, {row.x + 121, row.y + 3, 92, 30}, values[i].c_str());
+        }
+    }
+    display.setCursor(Left, 275);
+    display.print(notice_);
+    display.drawFastHLine(Left, 286, display.width() - 2 * Left, GxEPD_BLACK);
+    display.setCursor(Left, 294);
+    display.print("W/S Move  A/D Adjust");
+    display.setCursor(Left, 307);
+    display.print("Enter Change  H/Del Save & Home");
+}
+
+void DeviceSettings::printStatus() const
+{
+    Serial.printf("Settings | Display: %u%% (PWM %lu) | Keyboard: %u%% (PWM %lu) | Vibrations: %s | DRV2605: %s\n",
+                  static_cast<unsigned>(values_.display), static_cast<unsigned long>(ledcRead(DisplayPwm)),
+                  static_cast<unsigned>(values_.keyboard), static_cast<unsigned long>(ledcRead(KeyboardPwm)),
+                  values_.vibrations ? "On" : "Off",
+                  motorReady_ ? "ready" : (values_.vibrations ? "unavailable" : "off"));
+}
