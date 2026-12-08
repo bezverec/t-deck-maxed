@@ -19,6 +19,7 @@ private:
     enum class View : uint8_t { List, Search, Detail, Edit, Remove };
     void refresh();
     void select(int row);
+    void browse(int direction);
     void showList();
     void showSearch();
     void showDetails();

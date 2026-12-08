@@ -116,6 +116,15 @@ void ContactsMenu::select(int row)
     redraw_ = true;
 }
 
+void ContactsMenu::browse(int direction)
+{
+    if (direction < 0 && first_ > 0) {
+        select(first_ - 1);
+    } else if (direction > 0 && first_ + Rows < total_) {
+        select(first_ + Rows);
+    }
+}
+
 void ContactsMenu::showList()
 {
     view_ = View::List;
@@ -253,6 +262,8 @@ bool ContactsMenu::handleKey(Keypad::Key key, bool shifted)
         showEditor(true);
     } else if (ch == 'f') {
         showSearch();
+    } else if (ch == 'q' || ch == 'p') {
+        browse(ch == 'q' ? -1 : 1);
     } else if (ch == 'w' || ch == 's') {
         select(selected_ + (ch == 's' ? 1 : -1));
     } else if (ch == Keypad::Enter) {
@@ -274,10 +285,8 @@ void ContactsMenu::handleTap(int x, int y)
             refresh();
         } else if (New.contains(x, y) && Contacts::ready()) {
             showEditor(true);
-        } else if (Previous.contains(x, y) && first_ > 0) {
-            select(first_ - 1);
-        } else if (Next.contains(x, y) && first_ + Rows < total_) {
-            select(first_ + Rows);
+        } else if (Previous.contains(x, y) || Next.contains(x, y)) {
+            browse(Previous.contains(x, y) ? -1 : 1);
         } else {
             for (int slot = 0; slot < Rows && first_ + slot < total_; ++slot) {
                 if (resultRow(slot).contains(x, y)) {
@@ -342,10 +351,10 @@ void ContactsMenu::drawList(Adafruit_GFX& display) const
         printAt(display, row.x + 12, row.y + 22, item.phone);
     }
     if (first_ > 0) {
-        Ui::button(display, Previous, "< Prev");
+        Ui::button(display, Previous, "Q Prev");
     }
     if (first_ + Rows < total_) {
-        Ui::button(display, Next, "Next >");
+        Ui::button(display, Next, "P Next");
     }
     display.setCursor(79, 257);
     if (entering) {

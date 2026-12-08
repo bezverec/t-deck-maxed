@@ -14,7 +14,7 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Calculator**, **Messages**, and **Contacts** three at a time. Use **W/S** to move through the list and **Enter** to open the selection. On the touch screen, use **Prev** and **Next** to scroll, then tap an app. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field.
+Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Calculator**, **Messages**, **Contacts**, and **About** three at a time. Use **W/S** to move the selection and **Enter** to open it. Where **Prev/Next** is shown, use **Q/P** or tap the buttons to browse. In **Messages**, **Q/P** browses newer or older LoRa messages. Both keys work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
 
 Tap **Lock** on Home or press **L** to lock the device. The e-paper shows the local clock, date, cached weather, and selected lock mode. Both lights turn off. Press **W** to unlock and return Home.
 
@@ -76,7 +76,9 @@ Open **Settings → LoRa** to set the long and short device names, switch the ra
 
 The built-in antenna is selected by default. Choose **Antenna → Ext.** when an external 868 MHz antenna is attached. **Ignore MQTT** hides public packets marked as having passed through an MQTT gateway. **Radio details** shows the region, slot, frequency, bandwidth, spreading factor, coding rate, sync word, preamble, and antenna.
 
-Transmission starts disabled. With it enabled, use **New message** or **Enter** to compose a public broadcast, then **Enter** to send. **Announce name** or **I** sends your device names. Automatic name announcements are off by default. Both kinds of transmission use the configured minimum send gap (60 seconds by default), a channel check, and an airtime limit. The default hop limit is 2. This client receives and originates public messages and node names. It does not forward other nodes' packets or implement private channels, PKI messages, or a phone connection.
+Transmission starts disabled. With it enabled, use **Public** or **Enter** to compose a channel broadcast. **NodeInfo** or **I** announces the device names and its public key. Automatic announcements are off by default. Manual messages and NodeInfo announcements share the configured minimum send gap (60 seconds by default), and every transmission checks channel availability and airtime. The default hop limit is 2. For a test with two nodes in radio range, a hop limit of 0 keeps the packets off relays.
+
+Use **Direct** or **D** to select a node whose public key the T-Deck received in NodeInfo. The first boot creates a persistent X25519 identity. After both nodes have exchanged NodeInfo, the direct message uses Meshtastic PKI with AES-256-CCM. Known peer keys are kept across restarts in a local cache. A mismatched key for a known node is ignored while its original key remains cached. The lock screen shows a direct-message notification and keeps its text behind the lock. With TX enabled, the firmware can acknowledge incoming encrypted messages when the sender requests it. **Sent** indicates the radio completed the transmission. [Meshtastic encryption](https://meshtastic.org/docs/overview/encryption/)
 
 USB serial `j` shows the radio state and counters, including when locked in **Normal**. It does not log the message text.
 

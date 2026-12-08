@@ -279,6 +279,15 @@ bool DeviceSettings::handleKey(char key)
     if (key == Keypad::Delete) {
         return save();
     }
+    if (key == 'q' || key == 'p') {
+        const int next = std::max(0, std::min(RowCount - VisibleRows, firstRow_ + (key == 'q' ? -1 : 1)));
+        if (next != firstRow_) {
+            firstRow_ = next;
+            row_ = static_cast<Row>(std::max(firstRow_, std::min<int>(row_, firstRow_ + VisibleRows - 1)));
+            redraw_ = true;
+        }
+        return false;
+    }
     if (key == 'w' || key == 's') {
         const int next = row_ + (key == 'w' ? -1 : 1);
         if (next >= 0 && next < RowCount) {
@@ -347,17 +356,8 @@ bool DeviceSettings::takeRedraw()
 
 bool DeviceSettings::handleTap(int x, int y)
 {
-    if (Previous.contains(x, y) && firstRow_ > 0) {
-        --firstRow_;
-        row_ = static_cast<Row>(std::min<int>(row_, firstRow_ + VisibleRows - 1));
-        redraw_ = true;
-        return false;
-    }
-    if (Next.contains(x, y) && firstRow_ + VisibleRows < RowCount) {
-        ++firstRow_;
-        row_ = static_cast<Row>(std::max<int>(row_, firstRow_));
-        redraw_ = true;
-        return false;
+    if (Previous.contains(x, y) || Next.contains(x, y)) {
+        return handleKey(Previous.contains(x, y) ? 'q' : 'p');
     }
     for (int slot = 0; slot < VisibleRows; ++slot) {
         const Ui::Rect row = settingsRow(slot);
@@ -422,10 +422,10 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
         }
     }
     if (firstRow_ > 0) {
-        Ui::button(display, Previous, "< Prev");
+        Ui::button(display, Previous, "Q Prev");
     }
     if (firstRow_ + VisibleRows < RowCount) {
-        Ui::button(display, Next, "Next >");
+        Ui::button(display, Next, "P Next");
     }
     char position[18];
     snprintf(position, sizeof(position), "%d-%d / %d", firstRow_ + 1, firstRow_ + VisibleRows, RowCount);

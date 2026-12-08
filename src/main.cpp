@@ -21,6 +21,7 @@
 #include "device_clock.h"
 #include "device_settings.h"
 #include "gps_status.h"
+#include "max_unicorn.h"
 #include "mesh_menu.h"
 #include "mesh_radio.h"
 #include "ntp_menu.h"
@@ -50,7 +51,7 @@ Calculator calculator;
 MeshMenu meshMenu;
 ContactsMenu contactsMenu;
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
-                    Calculator, Mesh, MeshSettings, Contacts, Locked };
+                    Calculator, Mesh, MeshSettings, Contacts, About, Locked };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 Screen screen = Screen::Home;
 int selectedApp = 0;
@@ -70,12 +71,13 @@ constexpr int HomeValueY = HomeClockTop + 3;
 constexpr int HomeValueTextSize = 3;
 constexpr int LockClockTop = 48;
 constexpr int LockClockHeight = 80;
-constexpr char FirmwareVersion[] = "v00.18.00";
+constexpr char FirmwareName[] = "T-Deck MAXed";
+constexpr char FirmwareVersion[] = "v00.19.01";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
 constexpr Ui::Rect RefreshButton{12, 246, 216, 34};
 constexpr Screen Apps[] = {Screen::Wifi, Screen::Settings, Screen::Diagnostics, Screen::Radio,
-                           Screen::Recorder, Screen::Calculator, Screen::Mesh, Screen::Contacts};
+                           Screen::Recorder, Screen::Calculator, Screen::Mesh, Screen::Contacts, Screen::About};
 constexpr int AppCount = sizeof(Apps) / sizeof(Apps[0]);
 constexpr int VisibleApps = 3;
 constexpr Ui::Rect PreviousApps{12, 216, 66, 31};
@@ -321,26 +323,33 @@ void drawLine(int y, const String& value)
     display.print(value);
 }
 
+void drawCenteredText(int y, int size, const char* text)
+{
+    display.setTextSize(size);
+    const int width = static_cast<int>(strlen(text)) * 6 * size;
+    display.setCursor((display.width() - width) / 2, y);
+    display.print(text);
+}
+
+void drawBrand(int y)
+{
+    MaxUnicorn::draw(display, y);
+    drawCenteredText(y + 129, 1, "Max the Unicorn");
+    const int left = (display.width() - 172) / 2;
+    display.fillRoundRect(left, y + 148, 172, 37, 4, GxEPD_BLACK);
+    display.setTextColor(GxEPD_WHITE);
+    drawCenteredText(y + 159, 2, FirmwareName);
+    display.setTextColor(GxEPD_BLACK);
+    drawCenteredText(y + 201, 2, FirmwareVersion);
+}
+
 void drawSplash()
 {
-    const auto center = [](int y, const char* text, int scale) {
-        display.setTextSize(scale);
-        const int textWidth = static_cast<int>(strlen(text)) * 6 * scale;
-        display.setCursor((display.width() - textWidth) / 2, y);
-        display.print(text);
-    };
-
     display.setFullWindow();
     display.firstPage();
     do {
         display.fillScreen(GxEPD_WHITE);
-        center(91, "T-Deck", 2);
-        const int left = (display.width() - 166) / 2;
-        display.fillRoundRect(left, 117, 166, 52, 4, GxEPD_BLACK);
-        display.setTextColor(GxEPD_WHITE);
-        center(128, "MAXed", 4);
-        display.setTextColor(GxEPD_BLACK);
-        center(191, FirmwareVersion, 2);
+        drawBrand(45);
     } while (display.nextPage());
     display.powerOff();
 }
@@ -431,6 +440,7 @@ const char* screenName(Screen page)
     case Screen::Mesh: return "Messages";
     case Screen::MeshSettings: return "LoRa settings";
     case Screen::Contacts: return "Contacts";
+    case Screen::About: return "About";
     case Screen::Locked: return "Locked";
     }
     return "";
@@ -631,6 +641,11 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawCircle(x, y - 5, 4, GxEPD_BLACK);
         display.drawRoundRect(x - 7, y + 1, 15, 8, 3, GxEPD_BLACK);
         break;
+    case Screen::About:
+        display.drawCircle(x, y, 13, GxEPD_BLACK);
+        display.fillCircle(x, y - 6, 1, GxEPD_BLACK);
+        display.fillRect(x - 1, y - 1, 3, 8, GxEPD_BLACK);
+        break;
     case Screen::Home:
     case Screen::Ntp:
     case Screen::WeatherPlace:
@@ -654,14 +669,6 @@ void drawHomeClock()
     }
     drawHomeWeather();
     display.setTextSize(1);
-}
-
-void drawCenteredText(int y, int size, const char* text)
-{
-    display.setTextSize(size);
-    const int width = static_cast<int>(strlen(text)) * 6 * size;
-    display.setCursor((display.width() - width) / 2, y);
-    display.print(text);
 }
 
 void drawLockClock()
@@ -761,10 +768,10 @@ void drawHome()
         }
     }
     if (firstApp > 0) {
-        Ui::button(display, PreviousApps, "< Prev");
+        Ui::button(display, PreviousApps, "Q Prev");
     }
     if (firstApp + VisibleApps < AppCount) {
-        Ui::button(display, NextApps, "Next >");
+        Ui::button(display, NextApps, "P Next");
     }
     char position[20];
     snprintf(position, sizeof(position), "%d-%d / %d", firstApp + 1, firstApp + VisibleApps, AppCount);
@@ -853,6 +860,7 @@ void renderIfNeeded()
             case Screen::Mesh:
             case Screen::MeshSettings: meshMenu.draw(display); break;
             case Screen::Contacts: contactsMenu.draw(display); break;
+            case Screen::About: drawBrand(61); break;
             case Screen::Locked:
                 drawLockClock();
                 drawLockWeather();
@@ -1124,6 +1132,16 @@ Screen audioBackScreen()
     return screen == Screen::AudioSettings ? Screen::Settings : Screen::Home;
 }
 
+void browseApps(int direction)
+{
+    const int nextFirst = constrain(firstApp + direction, 0, AppCount - VisibleApps);
+    if (nextFirst != firstApp) {
+        firstApp = nextFirst;
+        selectedApp = constrain(selectedApp, firstApp, firstApp + VisibleApps - 1);
+        redraw = true;
+    }
+}
+
 void handleKey(Keypad::Key key, InputSource source)
 {
     const char ch = key.normal;
@@ -1190,6 +1208,8 @@ void handleKey(Keypad::Key key, InputSource source)
     if (screen == Screen::Home) {
         if (ch == Keypad::Enter) {
             showScreen(Apps[selectedApp], source);
+        } else if (ch == 'q' || ch == 'p') {
+            browseApps(ch == 'q' ? -1 : 1);
         } else if (ch == 'w' || ch == 's') {
             const int next = constrain(selectedApp + (ch == 's' ? 1 : -1), 0, AppCount - 1);
             if (next != selectedApp) {
@@ -1236,6 +1256,12 @@ void handleKey(Keypad::Key key, InputSource source)
         }
         return;
     }
+    if (screen == Screen::About) {
+        if (ch == Keypad::Delete) {
+            showScreen(Screen::Home, source);
+        }
+        return;
+    }
     const bool wifiMenu = wifi.page() == WifiMenu::Page::Networks ||
                           wifi.page() == WifiMenu::Page::Connected;
     if (wifiMenu && ch == 'd') {
@@ -1275,16 +1301,8 @@ void handleTouch()
             showScreen(Screen::Locked, InputSource::Touch);
             break;
         }
-        if (PreviousApps.contains(touch.x, touch.y) && firstApp > 0) {
-            --firstApp;
-            selectedApp = min(selectedApp, firstApp + VisibleApps - 1);
-            redraw = true;
-            break;
-        }
-        if (NextApps.contains(touch.x, touch.y) && firstApp + VisibleApps < AppCount) {
-            ++firstApp;
-            selectedApp = max(selectedApp, firstApp);
-            redraw = true;
+        if (PreviousApps.contains(touch.x, touch.y) || NextApps.contains(touch.x, touch.y)) {
+            browseApps(PreviousApps.contains(touch.x, touch.y) ? -1 : 1);
             break;
         }
         for (int row = 0; row < VisibleApps; ++row) {
@@ -1327,6 +1345,7 @@ void handleTouch()
         }
         break;
     case Screen::Contacts: contactsMenu.handleTap(touch.x, touch.y); break;
+    case Screen::About: break;
     case Screen::Diagnostics:
         if (RefreshButton.contains(touch.x, touch.y)) {
             refreshDiagnostics();
@@ -1453,6 +1472,7 @@ void setup()
 {
     Serial.begin(115200);
     Serial.setTxTimeoutMs(0);
+    MeshRadio::beginIdentity();
     Wire.begin(Board::I2cSda, Board::I2cScl);
     Gps::begin();
     BoardIO::setExpanderOutput(Board::KeypadReset, true);
@@ -1497,7 +1517,7 @@ void setup()
 
     WiFi.persistent(false);
     WiFi.setAutoReconnect(false);
-    Serial.printf("T-Deck MAXed %s\n", FirmwareVersion);
+    Serial.printf("%s %s\n", FirmwareName, FirmwareVersion);
     wifi.begin();
     updateClockDisplay(true);
     updateStatusBar(true);

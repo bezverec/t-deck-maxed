@@ -4,6 +4,7 @@
 
 namespace MeshRadio {
 enum class Preset : uint8_t { MediumFast, LongFast };
+constexpr int PeerCapacity = 32;
 
 struct Settings {
     char name[MeshPacket::MaxName + 1] = "T-Deck Max";
@@ -34,9 +35,11 @@ struct Message {
     uint32_t from;
     int16_t rssi;
     Preset preset;
+    bool direct;
     char text[MeshPacket::MaxFrame + 1];
 };
 
+void beginIdentity();
 void begin();
 void setSuspended(bool suspended);
 void poll();
@@ -51,7 +54,11 @@ unsigned messageCount();
 uint32_t revision();
 const Message* message(unsigned offset);
 void senderName(uint32_t from, char* text, size_t length);
+unsigned peerCount();
+uint32_t peerNode(unsigned index);
+bool peerPublicKey(uint32_t node, MeshCrypto::Key& key);
 const char* queueText(const char* text);
+const char* queueDirect(uint32_t to, const MeshCrypto::Key& expectedKey, const char* text);
 const char* queueNodeInfo();
 const char* sendStatus();
 }

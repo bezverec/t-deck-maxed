@@ -8,11 +8,18 @@ namespace {
 constexpr int VisibleRows = 6;
 constexpr Ui::Rect Previous{12, 237, 60, 31};
 constexpr Ui::Rect Next{168, 237, 60, 31};
-constexpr Ui::Rect Compose{12, 254, 103, 32};
-constexpr Ui::Rect AnnounceName{122, 254, 106, 32};
+constexpr Ui::Rect Compose{12, 254, 68, 32};
+constexpr Ui::Rect Direct{86, 254, 68, 32};
+constexpr Ui::Rect AnnounceName{160, 254, 68, 32};
 constexpr Ui::Rect Back{12, 251, 99, 32};
 constexpr Ui::Rect Accept{129, 251, 99, 32};
 constexpr Ui::Rect SettingsBack{80, 237, 80, 31};
+constexpr int VisiblePeers = 5;
+
+Ui::Rect peerRow(int slot)
+{
+    return {12, 61 + slot * 34, 216, 31};
+}
 
 Ui::Rect settingRow(int slot)
 {
@@ -82,8 +89,10 @@ void MeshMenu::open(bool settings)
     editor_ = Editor::None;
     changed_ = false;
     details_ = false;
+    choosingPeer_ = false;
     row_ = first_ = 0;
     selected_ = 0;
+    recipient_ = MeshPacket::Broadcast;
     notice_ = "";
     redraw_ = true;
 }
@@ -151,6 +160,42 @@ void MeshMenu::openEditor(Editor editor, const char* initial)
     redraw_ = true;
 }
 
+void MeshMenu::openPeers()
+{
+    choosingPeer_ = true;
+    firstPeer_ = peerSelection_ = 0;
+    peerCount_ = MeshRadio::peerCount();
+    for (int i = 0; i < peerCount_; ++i) {
+        peerList_[i] = MeshRadio::peerNode(i);
+    }
+    if (const auto* item = MeshRadio::message(selected_)) {
+        for (int i = 0; i < peerCount_; ++i) {
+            if (peerList_[i] == item->from) {
+                selectPeer(i);
+                break;
+            }
+        }
+    }
+    redraw_ = true;
+}
+
+void MeshMenu::selectPeer(int offset)
+{
+    const int last = max(0, peerCount_ - 1);
+    peerSelection_ = constrain(offset, 0, last);
+    firstPeer_ = constrain(firstPeer_, peerSelection_ - VisiblePeers + 1, peerSelection_);
+    redraw_ = true;
+}
+
+void MeshMenu::composeDirect()
+{
+    if (peerSelection_ < peerCount_ && MeshRadio::peerPublicKey(peerList_[peerSelection_], recipientKey_)) {
+        choosingPeer_ = false;
+        recipient_ = peerList_[peerSelection_];
+        openEditor(Editor::Message, "");
+    }
+}
+
 void MeshMenu::finishEditor()
 {
     size_t length = strlen(text_);
@@ -160,9 +205,13 @@ void MeshMenu::finishEditor()
     if (!length) {
         notice_ = "Enter text first";
     } else if (editor_ == Editor::Message) {
-        notice_ = MeshRadio::queueText(text_);
+        const bool direct = recipient_ != MeshPacket::Broadcast;
+        notice_ = direct ? MeshRadio::queueDirect(recipient_, recipientKey_, text_) : MeshRadio::queueText(text_);
         if (!notice_) {
-            compose_[0] = '\0';
+            if (!direct) {
+                compose_[0] = '\0';
+            }
+            text_[0] = '\0';
             editor_ = Editor::None;
         }
     } else {
@@ -188,6 +237,19 @@ bool MeshMenu::handleKey(Keypad::Key key, bool shifted)
         }
         return false;
     }
+    if (choosingPeer_) {
+        if (ch == Keypad::Delete) {
+            choosingPeer_ = false;
+            redraw_ = true;
+        } else if (ch == Keypad::Enter) {
+            composeDirect();
+        } else if (ch == 'w' || ch == 's') {
+            selectPeer(peerSelection_ + (ch == 'w' ? -1 : 1));
+        } else if (ch == 'q' || ch == 'p') {
+            selectPeer(peerSelection_ + (ch == 'q' ? -VisiblePeers : VisiblePeers));
+        }
+        return false;
+    }
     if (editing()) {
         const size_t length = strlen(text_);
         const size_t limit = editor_ == Editor::Name ? MeshPacket::MaxName :
@@ -195,9 +257,10 @@ bool MeshMenu::handleKey(Keypad::Key key, bool shifted)
         if (ch == Keypad::Enter) {
             finishEditor();
         } else if (ch == Keypad::Delete && shifted) {
-            if (editor_ == Editor::Message) {
+            if (editor_ == Editor::Message && recipient_ == MeshPacket::Broadcast) {
                 strlcpy(compose_, text_, sizeof(compose_));
             }
+            text_[0] = '\0';
             editor_ = Editor::None;
         } else if (ch == Keypad::Delete && length) {
             text_[length - 1] = '\0';
@@ -218,19 +281,26 @@ bool MeshMenu::handleKey(Keypad::Key key, bool shifted)
         return true;
     }
     if (settings_) {
-        if (ch == 'w' || ch == 's') {
+        if (ch == 'q' && first_ > 0) {
+            select(first_ - 1);
+        } else if (ch == 'p' && first_ + VisibleRows < RowCount) {
+            select(first_ + VisibleRows);
+        } else if (ch == 'w' || ch == 's') {
             select(row_ + (ch == 's' ? 1 : -1));
         } else if (ch == Keypad::Enter || ch == 'a' || ch == 'd') {
             adjust(ch == 'a' ? -1 : ch == 'd' ? 1 : 0);
         }
     } else if (ch == 'n' || ch == Keypad::Enter) {
+        recipient_ = MeshPacket::Broadcast;
         openEditor(Editor::Message, compose_);
+    } else if (ch == 'd') {
+        openPeers();
     } else if (ch == 'i') {
         notice_ = MeshRadio::queueNodeInfo();
         redraw_ = true;
-    } else if (ch == 'w' || ch == 's') {
+    } else if (ch == 'w' || ch == 's' || ch == 'q' || ch == 'p') {
         const int oldest = max(0, static_cast<int>(MeshRadio::messageCount()) - 1);
-        selected_ = constrain(static_cast<int>(selected_) + (ch == 's' ? 1 : -1), 0, oldest);
+        selected_ = constrain(static_cast<int>(selected_) + (ch == 's' || ch == 'p' ? 1 : -1), 0, oldest);
         redraw_ = true;
     }
     return false;
@@ -242,6 +312,23 @@ bool MeshMenu::handleTap(int x, int y)
         if (SettingsBack.contains(x, y)) {
             details_ = false;
             redraw_ = true;
+        }
+        return false;
+    }
+    if (choosingPeer_) {
+        if (SettingsBack.contains(x, y)) {
+            choosingPeer_ = false;
+            redraw_ = true;
+        } else if (Previous.contains(x, y) || Next.contains(x, y)) {
+            selectPeer(peerSelection_ + (Previous.contains(x, y) ? -VisiblePeers : VisiblePeers));
+        } else {
+            for (int slot = 0; slot < VisiblePeers && firstPeer_ + slot < peerCount_; ++slot) {
+                if (peerRow(slot).contains(x, y)) {
+                    selectPeer(firstPeer_ + slot);
+                    composeDirect();
+                    break;
+                }
+            }
         }
         return false;
     }
@@ -257,10 +344,9 @@ bool MeshMenu::handleTap(int x, int y)
         if (SettingsBack.contains(x, y)) {
             return true;
         }
-        if (Previous.contains(x, y) && first_ > 0) {
-            select(first_ - 1);
-        } else if (Next.contains(x, y) && first_ + VisibleRows < RowCount) {
-            select(first_ + VisibleRows);
+        if (Previous.contains(x, y) || Next.contains(x, y)) {
+            const char key = Previous.contains(x, y) ? 'q' : 'p';
+            handleKey({key, 0, 0}, false);
         } else {
             for (int slot = 0; slot < VisibleRows; ++slot) {
                 const auto row = settingRow(slot);
@@ -272,7 +358,10 @@ bool MeshMenu::handleTap(int x, int y)
             }
         }
     } else if (Compose.contains(x, y)) {
+        recipient_ = MeshPacket::Broadcast;
         openEditor(Editor::Message, compose_);
+    } else if (Direct.contains(x, y)) {
+        openPeers();
     } else if (AnnounceName.contains(x, y)) {
         notice_ = MeshRadio::queueNodeInfo();
         redraw_ = true;
@@ -287,8 +376,15 @@ bool MeshMenu::handleTap(int x, int y)
 void MeshMenu::drawEditor(Adafruit_GFX& display) const
 {
     const bool composing = editor_ == Editor::Message;
-    line(display, 12, 53, composing ? "Public channel message" :
-                          editor_ == Editor::ShortName ? "Short name (up to 4 chars)" : "Device name");
+    if (composing && recipient_ != MeshPacket::Broadcast) {
+        char name[MeshPacket::MaxName + 1];
+        MeshRadio::senderName(recipient_, name, sizeof(name));
+        display.setCursor(12, 53);
+        display.printf("Encrypted DM: %.21s", name);
+    } else {
+        line(display, 12, 53, composing ? "Public channel message" :
+                              editor_ == Editor::ShortName ? "Short name (up to 4 chars)" : "Device name");
+    }
     display.drawRoundRect(12, 75, 216, 132, 4, GxEPD_BLACK);
     lines(display, 19, 88, text_, 33, 7, 15);
     line(display, 12, 223, notice_ && notice_[0] ? notice_ : symbols_ ? "Symbols mode" : "Type on keyboard");
@@ -328,10 +424,10 @@ void MeshMenu::drawSettings(Adafruit_GFX& display) const
         }
     }
     if (first_ > 0) {
-        Ui::button(display, Previous, "< Prev");
+        Ui::button(display, Previous, "Q Prev");
     }
     if (first_ + VisibleRows < RowCount) {
-        Ui::button(display, Next, "Next >");
+        Ui::button(display, Next, "P Next");
     }
     Ui::button(display, SettingsBack, "Save/Back");
     line(display, 12, 279, notice_);
@@ -349,22 +445,54 @@ void MeshMenu::drawInbox(Adafruit_GFX& display) const
         MeshRadio::senderName(item->from, sender, sizeof(sender));
         line(display, 19, 81, sender, 33);
         display.setCursor(19, 94);
-        display.printf("%s  %d dBm  %u/%u", MeshRadio::channelName(item->preset), item->rssi,
+        display.printf("%s  %d dBm  %u/%u", item->direct ? "Encrypted DM" : MeshRadio::channelName(item->preset), item->rssi,
                        selected_ + 1, MeshRadio::messageCount());
         lines(display, 19, 115, item->text, 33, 7, 11);
     } else {
         line(display, 19, 91, "No received messages");
     }
     if (selected_ > 0) {
-        Ui::button(display, {12, 210, 98, 30}, "< Newer");
+        Ui::button(display, {12, 210, 98, 30}, "Q Newer");
     }
     if (selected_ + 1 < MeshRadio::messageCount()) {
-        Ui::button(display, {130, 210, 98, 30}, "Older >");
+        Ui::button(display, {130, 210, 98, 30}, "P Older");
     }
-    Ui::button(display, Compose, "New message");
-    Ui::button(display, AnnounceName, "Announce name");
+    Ui::button(display, Compose, "N Public");
+    Ui::button(display, Direct, "D Direct");
+    Ui::button(display, AnnounceName, "I NodeInfo");
     line(display, 12, 293, notice_ && notice_[0] ? notice_ : MeshRadio::sendStatus());
-    line(display, 12, 307, "W/S Browse  Enter Compose  I Info");
+    line(display, 12, 307, "W/S Browse   Enter Public message");
+}
+
+void MeshMenu::drawPeers(Adafruit_GFX& display) const
+{
+    line(display, 12, 46, "Choose a node with a public key");
+    if (!peerCount_) {
+        line(display, 12, 86, "No peer keys received yet");
+        line(display, 12, 103, "Ask the other node to send NodeInfo");
+    }
+    for (int slot = 0; slot < VisiblePeers && firstPeer_ + slot < peerCount_; ++slot) {
+        const int index = firstPeer_ + slot;
+        const uint32_t node = peerList_[index];
+        const auto row = peerRow(slot);
+        display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
+        if (index == peerSelection_) {
+            display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
+        }
+        char name[MeshPacket::MaxName + 1];
+        MeshRadio::senderName(node, name, sizeof(name));
+        line(display, row.x + 10, row.y + 5, name, 32);
+        display.setCursor(row.x + 10, row.y + 18);
+        display.printf("!%08lx", static_cast<unsigned long>(node));
+    }
+    if (firstPeer_ > 0) {
+        Ui::button(display, Previous, "Q Prev");
+    }
+    if (firstPeer_ + VisiblePeers < peerCount_) {
+        Ui::button(display, Next, "P Next");
+    }
+    Ui::button(display, SettingsBack, "Back");
+    line(display, 12, 305, "W/S Choose   Enter Compose");
 }
 
 void MeshMenu::drawDetails(Adafruit_GFX& display) const
@@ -399,6 +527,8 @@ void MeshMenu::draw(Adafruit_GFX& display) const
     display.setTextSize(1);
     if (details_) {
         drawDetails(display);
+    } else if (choosingPeer_) {
+        drawPeers(display);
     } else if (editing()) {
         drawEditor(display);
     } else if (settings_) {
@@ -417,9 +547,10 @@ void MeshMenu::drawLock(Adafruit_GFX& display, bool saving)
         display.drawRoundRect(12, 272, 216, 32, 4, GxEPD_BLACK);
         char sender[MeshPacket::MaxName + 1];
         MeshRadio::senderName(latest->from, sender, sizeof(sender));
-        line(display, 18, 275, saving ? "Last LoRa:" : "LoRa:", 10);
-        line(display, saving ? 84 : 54, 275, sender, saving ? 22 : 27);
-        lines(display, 18, 285, latest->text, 34, 2, 9);
+        const bool longLabel = saving || latest->direct;
+        line(display, 18, 275, latest->direct ? "Direct:" : saving ? "Last LoRa:" : "LoRa:", 10);
+        line(display, longLabel ? 84 : 54, 275, sender, longLabel ? 22 : 27);
+        lines(display, 18, 285, latest->direct ? "Unlock to read" : latest->text, 34, 2, 9);
     } else {
         display.setCursor(12, 277);
         display.printf("%s | LoRa %s", saving ? "Power saver" : "Normal",

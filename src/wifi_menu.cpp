@@ -481,6 +481,16 @@ void WifiMenu::handleKey(Keypad::Key key, bool shifted)
         return;
     }
 
+    if (key.normal == 'q' || key.normal == 'p') {
+        const int count = static_cast<int>(networks_.size());
+        const int next = key.normal == 'q' ? std::max(0, firstVisible_ - RowsPerPage) :
+                         firstVisible_ + RowsPerPage < count ? firstVisible_ + RowsPerPage : firstVisible_;
+        if (next != firstVisible_) {
+            selected_ = firstVisible_ = next;
+            redraw_ = true;
+        }
+        return;
+    }
     if (key.normal == Keypad::Enter) {
         selectNetwork();
         return;
@@ -519,13 +529,8 @@ void WifiMenu::handleTap(int x, int y)
             startScan();
         } else if (ForgetFromList.contains(x, y)) {
             forgetProfile();
-        } else if (Previous.contains(x, y) && firstVisible_ > 0) {
-            selected_ = firstVisible_ = std::max(0, firstVisible_ - RowsPerPage);
-            redraw_ = true;
-        } else if (Next.contains(x, y) && firstVisible_ + RowsPerPage < count) {
-            firstVisible_ += RowsPerPage;
-            selected_ = firstVisible_;
-            redraw_ = true;
+        } else if (Previous.contains(x, y) || Next.contains(x, y)) {
+            handleKey({Previous.contains(x, y) ? 'q' : 'p', 0, 0}, false);
         }
         return;
     }
@@ -610,10 +615,10 @@ void WifiMenu::draw(Adafruit_GFX& display) const
             display.setTextColor(GxEPD_BLACK);
         }
         if (firstVisible_ > 0) {
-            Ui::button(display, Previous, "Prev");
+            Ui::button(display, Previous, "Q Prev");
         }
         if (firstVisible_ + RowsPerPage < static_cast<int>(networks_.size())) {
-            Ui::button(display, Next, "Next");
+            Ui::button(display, Next, "P Next");
         }
         Ui::button(display, Scan, "Scan");
         Ui::button(display, ForgetFromList, "Forget");

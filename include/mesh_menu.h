@@ -23,11 +23,15 @@ private:
     void select(int row);
     void adjust(int direction);
     void openEditor(Editor editor, const char* initial);
+    void openPeers();
+    void selectPeer(int offset);
+    void composeDirect();
     void finishEditor();
     void drawEditor(Adafruit_GFX& display) const;
     void drawSettings(Adafruit_GFX& display) const;
     void drawDetails(Adafruit_GFX& display) const;
     void drawInbox(Adafruit_GFX& display) const;
+    void drawPeers(Adafruit_GFX& display) const;
 
     MeshRadio::Settings draft_{};
     Editor editor_ = Editor::None;
@@ -35,10 +39,17 @@ private:
     bool changed_ = false;
     bool redraw_ = false;
     bool details_ = false;
+    bool choosingPeer_ = false;
     bool symbols_ = false;
     int row_ = 0;
     int first_ = 0;
     unsigned selected_ = 0;
+    int peerSelection_ = 0;
+    int firstPeer_ = 0;
+    int peerCount_ = 0;
+    uint32_t peerList_[MeshRadio::PeerCapacity]{};
+    uint32_t recipient_ = MeshPacket::Broadcast;
+    MeshCrypto::Key recipientKey_{};
     char text_[MeshPacket::MaxText + 1]{};
     char compose_[MeshPacket::MaxText + 1]{};
     const char* notice_ = "";

@@ -193,7 +193,14 @@ bool WeatherMenu::handleKey(Keypad::Key key, bool shifted, bool online)
     if (page_ == Page::Searching) {
         return false;
     }
-    if (key.normal == 'w') {
+    if (page_ == Page::Presets && (key.normal == 'q' || key.normal == 'p')) {
+        const int offset = key.normal == 'q' ? -VisibleItems : VisibleItems;
+        const int next = std::max(0, std::min(itemCount() - VisibleItems, firstVisible_ + offset));
+        if (next != firstVisible_) {
+            selected_ = firstVisible_ = next;
+            redraw_ = true;
+        }
+    } else if (key.normal == 'w') {
         move(selected_ - 1);
     } else if (key.normal == 's') {
         move(selected_ + 1);
@@ -226,14 +233,8 @@ bool WeatherMenu::handleTap(int x, int y, bool online)
             }
         }
     } else if (page_ != Page::Searching) {
-        if (page_ == Page::Presets && Previous.contains(x, y)) {
-            firstVisible_ = std::max(0, firstVisible_ - VisibleItems);
-            selected_ = firstVisible_;
-            redraw_ = true;
-        } else if (page_ == Page::Presets && Next.contains(x, y)) {
-            firstVisible_ = std::min(firstVisible_ + VisibleItems, std::max(0, itemCount() - VisibleItems));
-            selected_ = firstVisible_;
-            redraw_ = true;
+        if (page_ == Page::Presets && (Previous.contains(x, y) || Next.contains(x, y))) {
+            handleKey({Previous.contains(x, y) ? 'q' : 'p', 0, 0}, false, online);
         } else if (page_ == Page::Results && Next.contains(x, y)) {
             activate();
         } else {
@@ -315,10 +316,10 @@ void WeatherMenu::draw(Adafruit_GFX& display) const
     Ui::button(display, Back, page_ == Page::Results ? "Edit" : "Back");
     if (page_ == Page::Presets) {
         if (firstVisible_ > 0) {
-            Ui::button(display, Previous, "Prev");
+            Ui::button(display, Previous, "Q Prev");
         }
         if (firstVisible_ + VisibleItems < itemCount()) {
-            Ui::button(display, Next, "Next");
+            Ui::button(display, Next, "P Next");
         }
     } else if (page_ == Page::Results) {
         Ui::button(display, Next, "Save");

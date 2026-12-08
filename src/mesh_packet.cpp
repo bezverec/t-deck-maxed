@@ -7,8 +7,8 @@
 namespace MeshPacket {
 namespace {
 constexpr size_t HeaderLength = 16;
-// This is the Meshtastic public channel key ("AQ==").
-constexpr uint8_t PublicKey[] = {0xd4, 0xf1, 0xbb, 0x3a, 0x20, 0x29, 0x07, 0x59,
+// This is the Meshtastic public channel's shared key ("AQ==").
+constexpr uint8_t ChannelKey[] = {0xd4, 0xf1, 0xbb, 0x3a, 0x20, 0x29, 0x07, 0x59,
                                  0xf0, 0xbc, 0xff, 0xab, 0xcf, 0x4e, 0x69, 0x01};
 
 uint32_t readLe(const uint8_t* at)
@@ -30,7 +30,7 @@ void writeLe(uint8_t* at, uint32_t value)
 uint8_t channelHash(const char* channel)
 {
     uint8_t hash = 0;
-    for (uint8_t byte : PublicKey) {
+    for (uint8_t byte : ChannelKey) {
         hash ^= byte;
     }
     for (; *channel; ++channel) {
@@ -48,7 +48,7 @@ bool crypt(uint8_t* bytes, size_t length, uint32_t from, uint32_t id)
     writeLe(nonce + 8, from);
     mbedtls_aes_context aes;
     mbedtls_aes_init(&aes);
-    const bool success = mbedtls_aes_setkey_enc(&aes, PublicKey, 128) == 0 &&
+    const bool success = mbedtls_aes_setkey_enc(&aes, ChannelKey, 128) == 0 &&
                          mbedtls_aes_crypt_ctr(&aes, length, &offset, nonce, stream, bytes, bytes) == 0;
     mbedtls_aes_free(&aes);
     return success;
@@ -177,41 +177,72 @@ uint8_t* putBytes(uint8_t* at, uint8_t field, const void* bytes, size_t length)
     return at + length;
 }
 
-size_t encode(uint8_t* frame, const char* channel, uint32_t from, uint32_t id,
-              uint8_t hops, Type type, const void* bytes, size_t length)
+void putHeader(uint8_t* frame, uint32_t from, uint32_t to, uint32_t id, uint8_t hops, uint8_t channel)
 {
-    writeLe(frame, Broadcast);
+    writeLe(frame, to);
     writeLe(frame + 4, from);
     writeLe(frame + 8, id);
     frame[12] = (hops & 7) | ((hops & 7) << 5);
-    frame[13] = channelHash(channel);
+    frame[13] = channel;
     frame[14] = 0;  // No preferred next hop.
     frame[15] = from & 0xff;
-    auto* body = frame + HeaderLength;
+}
+
+size_t putData(uint8_t* body, Type type, const void* bytes, size_t length, uint32_t requestId = 0)
+{
     body[0] = 0x08;  // Data.portnum
     body[1] = static_cast<uint8_t>(type);
-    const auto* end = putBytes(body + 2, 2, bytes, length);  // Data.payload
-    return crypt(body, end - body, from, id) ? end - frame : 0;
+    auto* end = putBytes(body + 2, 2, bytes, length);  // Data.payload
+    if (requestId) {
+        *end++ = 0x35;  // Data.request_id, fixed32
+        writeLe(end, requestId);
+        end += 4;
+    }
+    return end - body;
+}
+
+size_t encode(uint8_t* frame, const char* channel, uint32_t from, uint32_t to, uint32_t id,
+              uint8_t hops, Type type, const void* bytes, size_t length, uint32_t requestId = 0)
+{
+    putHeader(frame, from, to, id, hops, channelHash(channel));
+    auto* body = frame + HeaderLength;
+    const size_t bodyLength = putData(body, type, bytes, length, requestId);
+    return crypt(body, bodyLength, from, id) ? HeaderLength + bodyLength : 0;
 }
 }
 
-bool decode(uint8_t* frame, size_t length, const char* channel, uint32_t localNode, Received& packet)
+bool readHeader(const uint8_t* frame, size_t length, Header& header)
 {
-    if (length <= HeaderLength || length > MaxFrame || frame[13] != channelHash(channel)) {
+    if (length <= HeaderLength || length > MaxFrame) {
         return false;
     }
-    const uint32_t destination = readLe(frame);
+    const uint8_t flags = frame[12];
+    header = {readLe(frame), readLe(frame + 4), readLe(frame + 8), frame[13], uint8_t(flags & 7),
+              uint8_t(flags >> 5), (flags & 0x10) != 0, (flags & 0x08) != 0};
+    return header.from >= 4 && header.from != Broadcast;
+}
+
+bool decode(uint8_t* frame, size_t length, const Header& header, const char* channel,
+            uint32_t localNode, Received& packet, const MeshCrypto::Key* directKey)
+{
+    if (length <= HeaderLength || length > MaxFrame || header.from == localNode ||
+        (header.to != Broadcast && header.to != localNode)) {
+        return false;
+    }
     packet = {};
-    packet.from = readLe(frame + 4);
-    packet.id = readLe(frame + 8);
-    packet.viaMqtt = (frame[12] & 0x10) != 0;
-    if (packet.from < 4 || packet.from == localNode || packet.from == Broadcast ||
-        (destination != Broadcast && destination != localNode) ||
-        !crypt(frame + HeaderLength, length - HeaderLength, packet.from, packet.id)) {
+    uint8_t plain[MaxFrame - HeaderLength];
+    const uint8_t* at = frame + HeaderLength;
+    const uint8_t* end = frame + length;
+    if (header.encryptedDirect()) {
+        if (!directKey || !MeshCrypto::decrypt(*directKey, header.from, header.id, at, end - at, plain)) {
+            return false;
+        }
+        at = plain;
+        end = plain + length - HeaderLength - MeshCrypto::Overhead;
+    } else if (header.channel != channelHash(channel) ||
+               !crypt(frame + HeaderLength, length - HeaderLength, header.from, header.id)) {
         return false;
     }
-    const uint8_t* at = frame + HeaderLength;
-    const auto* end = frame + length;
     const uint8_t* payload = nullptr;
     size_t payloadLength = 0;
     uint64_t port = 0;
@@ -225,6 +256,10 @@ bool decode(uint8_t* frame, size_t length, const char* channel, uint32_t localNo
         } else if (field.number == 2 && field.wireType == 2) {
             payload = field.bytes;
             payloadLength = field.length;
+        } else if (field.number == 3 && field.wireType == 0) {
+            packet.wantResponse = field.value != 0;
+        } else if (field.number == 6 && field.wireType == 5) {
+            packet.requestId = readLe(field.bytes);
         }
     }
     if (!payloadLength) {
@@ -246,28 +281,61 @@ bool decode(uint8_t* frame, size_t length, const char* channel, uint32_t localNo
                 copyForDisplay(packet.text, MaxName + 1, field.bytes, field.length);
             } else if (field.number == 3 && field.wireType == 2) {
                 copyForDisplay(packet.shortName, sizeof(packet.shortName), field.bytes, field.length);
+            } else if (field.number == 8 && field.wireType == 2 && field.length == packet.publicKey.size()) {
+                memcpy(packet.publicKey.data(), field.bytes, field.length);
+                packet.hasPublicKey = true;
             }
         }
     }
-    return packet.text[0] || packet.shortName[0];
+    return packet.text[0] || packet.shortName[0] || packet.hasPublicKey;
 }
 
 size_t encodeText(uint8_t* frame, const char* channel, uint32_t from, uint32_t id,
                   uint8_t hops, const char* text)
 {
     const size_t length = strnlen(text, MaxText + 1);
-    return length && length <= MaxText ? encode(frame, channel, from, id, hops, Type::Text, text, length) : 0;
+    return length && length <= MaxText ? encode(frame, channel, from, Broadcast, id, hops, Type::Text, text, length) : 0;
+}
+
+size_t encodeDirect(uint8_t* frame, uint32_t from, uint32_t to, uint32_t id, uint8_t hops,
+                    const char* text, const MeshCrypto::Key& key, uint32_t extraNonce)
+{
+    const size_t length = strnlen(text, MaxText + 1);
+    if (!length || length > MaxText || to < 4 || to == Broadcast || from == to) {
+        return 0;
+    }
+    uint8_t body[MaxText + 5];
+    const size_t written = putData(body, Type::Text, text, length);
+    putHeader(frame, from, to, id, hops, 0);
+    return MeshCrypto::encrypt(key, from, id, extraNonce, body, written, frame + HeaderLength) ?
+           HeaderLength + written + MeshCrypto::Overhead : 0;
 }
 
 size_t encodeNodeInfo(uint8_t* frame, const char* channel, uint32_t from, uint32_t id,
-                      uint8_t hops, const char* name, const char* shortName)
+                      uint8_t hops, const char* name, const char* shortName, const MeshCrypto::Key* publicKey,
+                      uint32_t to, uint32_t requestId)
 {
     char node[10];
     snprintf(node, sizeof(node), "!%08lx", static_cast<unsigned long>(from));
-    uint8_t payload[9 + MaxName + MaxCallsign + 6];
+    uint8_t payload[9 + MaxName + MaxCallsign + MeshCrypto::Key{}.size() + 8];
     auto* at = putBytes(payload, 1, node, 9);  // User.id
     at = putBytes(at, 2, name, strnlen(name, MaxName));
     at = putBytes(at, 3, shortName, strnlen(shortName, MaxCallsign));
-    return encode(frame, channel, from, id, hops, Type::NodeInfo, payload, at - payload);
+    if (publicKey) {
+        at = putBytes(at, 8, publicKey->data(), publicKey->size());  // User.public_key
+    }
+    return encode(frame, channel, from, to, id, hops, Type::NodeInfo, payload, at - payload, requestId);
+}
+
+size_t encodeAck(uint8_t* frame, const char* channel, uint32_t from, uint32_t to, uint32_t id,
+                 uint8_t hops, uint32_t requestId, const MeshCrypto::Key& key)
+{
+    uint8_t routing[4 + MeshCrypto::AckProofSize] = {0x18, 0};  // Routing.error_reason = NONE
+    uint8_t proof[MeshCrypto::AckProofSize];
+    if (!MeshCrypto::ackProof(key, from, to, requestId, routing, 2, proof)) {
+        return 0;
+    }
+    const auto* end = putBytes(routing + 2, 4, proof, sizeof(proof));
+    return encode(frame, channel, from, to, id, hops, Type::Routing, routing, end - routing, requestId);
 }
 }

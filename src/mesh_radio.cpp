@@ -4,8 +4,11 @@
 #include <Preferences.h>
 #include <RadioLib.h>
 #include <SPI.h>
+#include <bootloader_random.h>
 #include <esp_random.h>
 #include <esp_mac.h>
+#include <mbedtls/hmac_drbg.h>
+#include <mbedtls/platform_util.h>
 
 #include "board_io.h"
 #include "board_pins.h"
@@ -23,6 +26,8 @@ constexpr uint32_t RetryMs = 15000;
 constexpr char Namespace[] = "tdeck-mesh";
 constexpr char SettingsKey[] = "settings-v2";
 constexpr char LegacySettingsKey[] = "settings-v1";
+constexpr char PrivateKeyName[] = "x25519-v1";
+constexpr char PeersKey[] = "peers-v1";
 constexpr size_t LegacyFields = offsetof(Settings, externalAntenna);
 constexpr size_t LegacySize = (LegacyFields + alignof(Settings) - 1) / alignof(Settings) * alignof(Settings);
 
@@ -45,9 +50,12 @@ uint32_t nextTx = 0;
 uint32_t txDeadline = 0;
 uint32_t txStartedAt = 0;
 uint32_t txDelay = 0;
+uint32_t lastAirTime = 0;
+uint32_t airTimeDelay = 0;
 uint32_t nextAnnouncement = 0;
 uint8_t attempts = 0;
 size_t pendingLength = 0;
+bool ackTx = false;
 uint8_t pending[MeshPacket::MaxFrame];
 const char* notice = "";
 
@@ -60,10 +68,31 @@ struct Sender {
 };
 Sender senders[SenderCount]{};
 uint8_t nextSender = 0;
+struct Peer {
+    uint32_t node;
+    MeshCrypto::Key publicKey;
+    char name[MeshPacket::MaxName + 1];
+};
+struct PeerBook {
+    Peer items[PeerCapacity];
+    uint8_t next;
+};
+PeerBook peers{};
+bool peersDirty = false;
+uint32_t nextPeerWrite = 0;
+mbedtls_hmac_drbg_context drbg;
+const MeshCrypto::Random Random{mbedtls_hmac_drbg_random, &drbg};
+bool identityReady = false;
+MeshCrypto::Key privateKey{};
+MeshCrypto::Key publicKey{};
+uint32_t sharedWith = 0;
+MeshCrypto::Key sharedPeer{};
+MeshCrypto::Key sharedSecret{};
 struct Seen {
     uint32_t from;
     uint32_t id;
     uint32_t at;
+    uint32_t ackAt;
 };
 Seen seen[48]{};
 uint8_t nextSeen = 0;
@@ -84,7 +113,9 @@ void cancelTransmission()
     if (pendingLength || transmitting) {
         pendingLength = 0;
         transmitting = false;
-        changeNotice("Send cancelled");
+        if (!ackTx) {
+            changeNotice("Send cancelled");
+        }
     }
 }
 
@@ -135,12 +166,65 @@ void startRadio()
     ++changes;
 }
 
-void rememberSender(const MeshPacket::Received& packet)
+Peer* findPeer(uint32_t node)
+{
+    for (auto& peer : peers.items) {
+        if (peer.node == node && node != 0) {
+            return &peer;
+        }
+    }
+    return nullptr;
+}
+
+const MeshCrypto::Key* keyFor(uint32_t node)
+{
+    const Peer* peer = findPeer(node);
+    if (!identityReady || !peer) {
+        return nullptr;
+    }
+    if (sharedWith == node && sharedPeer == peer->publicKey) {
+        return &sharedSecret;
+    }
+    MeshCrypto::wipe(sharedSecret);
+    sharedWith = 0;
+    if (!MeshCrypto::sharedKey(privateKey, peer->publicKey, sharedSecret, Random)) {
+        return nullptr;
+    }
+    sharedWith = node;
+    sharedPeer = peer->publicKey;
+    return &sharedSecret;
+}
+
+bool rememberPeer(uint32_t node, const MeshPacket::Received& packet, const char* name)
+{
+    auto* entry = findPeer(node);
+    if (entry && (!packet.hasPublicKey || entry->publicKey != packet.publicKey)) {
+        // Keep the first known key for this node while it remains in the peer book.
+        return false;
+    }
+    if (packet.hasPublicKey && !entry && MeshCrypto::validPublicKey(packet.publicKey)) {
+        entry = &peers.items[peers.next];
+        peers.next = (peers.next + 1) % PeerCapacity;
+        *entry = {node, packet.publicKey, {}};
+        strlcpy(entry->name, name, sizeof(entry->name));
+        if (!peersDirty) {
+            nextPeerWrite = millis() + 2000;
+            peersDirty = true;
+        }
+        ++changes;
+    }
+    return true;
+}
+
+void rememberSender(uint32_t from, const MeshPacket::Received& packet)
 {
     const char* name = packet.text[0] ? packet.text : packet.shortName;
+    if (!rememberPeer(from, packet, name)) {
+        return;
+    }
     Sender* entry = nullptr;
     for (auto& sender : senders) {
-        if (sender.id == packet.from) {
+        if (sender.id == from) {
             if (strcmp(sender.name, name) == 0) {
                 return;
             }
@@ -153,46 +237,53 @@ void rememberSender(const MeshPacket::Received& packet)
         nextSender = (nextSender + 1) % SenderCount;
     }
     const uint32_t previous = entry->id;
-    entry->id = packet.from;
+    entry->id = from;
     strlcpy(entry->name, name, sizeof(entry->name));
     for (const auto& item : inbox) {
-        if (item.from == packet.from || (previous && item.from == previous)) {
+        if (item.from == from || (previous && item.from == previous)) {
             ++changes;
             break;
         }
     }
 }
 
-void accept(MeshPacket::Received& packet, int16_t rssi)
+Seen* findSeen(const MeshPacket::Header& header, uint32_t now)
 {
-    const uint32_t now = millis();
-    for (const auto& entry : seen) {
-        if (entry.from == packet.from && entry.id == packet.id && now - entry.at < DuplicateLifetimeMs) {
-            return;
+    for (auto& entry : seen) {
+        if (entry.from == header.from && entry.id == header.id && now - entry.at < DuplicateLifetimeMs) {
+            return &entry;
         }
     }
-    seen[nextSeen] = {packet.from, packet.id, now};
+    return nullptr;
+}
+
+Seen& rememberPacket(const MeshPacket::Header& header, uint32_t now)
+{
+    auto& entry = seen[nextSeen];
+    entry = {header.from, header.id, now, 0};
     nextSeen = (nextSeen + 1) % (sizeof(seen) / sizeof(seen[0]));
-    if (packet.type == MeshPacket::Type::NodeInfo) {
-        rememberSender(packet);
-        return;
-    }
+    return entry;
+}
+
+void rememberMessage(const MeshPacket::Header& header, const MeshPacket::Received& packet, int16_t rssi)
+{
     newest = (newest + 1) % InboxSize;
     if (messages < InboxSize) {
         ++messages;
     }
     auto& incoming = inbox[newest];
-    incoming.from = packet.from;
+    incoming.from = header.from;
     incoming.rssi = rssi;
     incoming.preset = config.preset;
+    incoming.direct = header.encryptedDirect();
     strlcpy(incoming.text, packet.text, sizeof(incoming.text));
     ++changes;
     // Keep received message contents out of the serial log.
-    Serial.printf("Mesh | Text received | %s | RSSI %d dBm | Inbox %u\n",
-                  channelName(incoming.preset), rssi, messages);
+    Serial.printf("Mesh | %s received | %s | RSSI %d dBm | Inbox %u\n",
+                  incoming.direct ? "Encrypted DM" : "Text", channelName(incoming.preset), rssi, messages);
 }
 
-const char* cannotQueue()
+const char* cannotQueue(bool acknowledgement = false)
 {
     if (!config.enabled || !config.transmit) {
         return "Enable TX in LoRa settings";
@@ -204,21 +295,24 @@ const char* cannotQueue()
         return "Send already queued";
     }
     const uint32_t now = millis();
-    if (txDelay && now - txStartedAt < txDelay) {
+    if (now - lastAirTime < airTimeDelay || (!acknowledgement && now - txStartedAt < txDelay)) {
         return "Wait for TX interval";
     }
     return nullptr;
 }
 
-const char* queue(size_t length)
+const char* queue(size_t length, bool acknowledgement = false)
 {
     if (!length) {
         return "Cannot encode packet";
     }
     pendingLength = length;
+    ackTx = acknowledgement;
     attempts = 0;
     nextTx = millis() + 100 + esp_random() % 451;
-    changeNotice("Queued");
+    if (!ackTx) {
+        changeNotice("Queued");
+    }
     return nullptr;
 }
 
@@ -229,7 +323,9 @@ void trySend(uint32_t now)
         listen();
         if (++attempts >= 5 || scan != RADIOLIB_LORA_DETECTED) {
             pendingLength = 0;
-            changeNotice(scan == RADIOLIB_LORA_DETECTED ? "Channel busy, try later" : "Channel check failed");
+            if (!ackTx) {
+                changeNotice(scan == RADIOLIB_LORA_DETECTED ? "Channel busy, try later" : "Channel check failed");
+            }
         } else {
             nextTx = millis() + 400 + esp_random() % 1201;
         }
@@ -240,16 +336,22 @@ void trySend(uint32_t now)
     pendingLength = 0;
     if (result != RADIOLIB_ERR_NONE) {
         listen();
-        changeNotice("Transmit failed");
+        if (!ackTx) {
+            changeNotice("Transmit failed");
+        }
         return;
     }
     transmitting = true;
     listening = false;
     txDeadline = now + airtimeMs * 2 + 500;
-    txStartedAt = now;
     // Leave at least nine packet times of silence after each transmission (10% duty cycle).
-    txDelay = max(config.minSendSeconds * 1000UL, airtimeMs * 10UL);
-    changeNotice("Sending");
+    lastAirTime = now;
+    airTimeDelay = airtimeMs * 10;
+    if (!ackTx) {
+        txStartedAt = now;
+        txDelay = config.minSendSeconds * 1000UL;
+        changeNotice("Sending");
+    }
 }
 
 bool valid(const Settings& candidate)
@@ -287,6 +389,114 @@ bool load(Preferences& prefs, Settings& candidate)
     }
     return false;
 }
+
+void loadPeers()
+{
+    Preferences prefs;
+    if (!prefs.begin(Namespace, true) || prefs.getBytesLength(PeersKey) != sizeof(peers)) {
+        return;
+    }
+    if (prefs.getBytes(PeersKey, &peers, sizeof(peers)) != sizeof(peers) || peers.next >= PeerCapacity) {
+        peers = {};
+        return;
+    }
+    for (auto& peer : peers.items) {
+        if (peer.node < 4 || peer.node == MeshPacket::Broadcast || !memchr(peer.name, '\0', sizeof(peer.name))) {
+            peer = {};
+        }
+    }
+}
+
+void savePeers(uint32_t now)
+{
+    if (!peersDirty || !reached(now, nextPeerWrite)) {
+        return;
+    }
+    Preferences prefs;
+    if (prefs.begin(Namespace, false) && prefs.putBytes(PeersKey, &peers, sizeof(peers)) == sizeof(peers)) {
+        peersDirty = false;
+    } else {
+        nextPeerWrite = now + 60000;
+        Serial.println("Mesh | Could not save peer keys");
+    }
+}
+
+uint8_t responseHops(const MeshPacket::Header& header)
+{
+    const uint8_t travelled = header.startHops >= header.hops ? header.startHops - header.hops : config.hops;
+    return min(travelled, config.hops);
+}
+
+const char* queueNodeInfoTo(uint32_t to, uint32_t requestId, uint8_t hops)
+{
+    if (const char* reason = cannotQueue()) {
+        return reason;
+    }
+    return queue(MeshPacket::encodeNodeInfo(pending, channelName(config.preset), localNode, esp_random(),
+                                            hops, config.name, config.shortName,
+                                            identityReady ? &publicKey : nullptr, to, requestId));
+}
+
+void accept(const MeshPacket::Header& header, const MeshPacket::Received& packet, int16_t rssi,
+            const MeshCrypto::Key* directKey)
+{
+    const uint32_t now = millis();
+    Seen* seenBefore = findSeen(header, now);
+    auto& seenEntry = seenBefore ? *seenBefore : rememberPacket(header, now);
+    if (packet.type == MeshPacket::Type::NodeInfo) {
+        if (!seenBefore) {
+            rememberSender(header.from, packet);
+            if (identityReady && header.to == localNode && packet.wantResponse && !packet.requestId) {
+                queueNodeInfoTo(header.from, header.id, responseHops(header));
+            }
+        }
+        return;
+    }
+
+    if (!seenBefore) {
+        rememberMessage(header, packet, rssi);
+    }
+    // ACK only authenticated messages addressed to this device when explicitly requested.
+    // Retries can get another ACK, while the message itself stays deduplicated.
+    if (directKey && header.wantAck && !packet.requestId &&
+        (!seenEntry.ackAt || now - seenEntry.ackAt >= 3000) && !cannotQueue(true)) {
+        const auto size = MeshPacket::encodeAck(pending, channelName(config.preset), localNode, header.from,
+                                               esp_random(), responseHops(header), header.id, *directKey);
+        if (size) {
+            queue(size, true);
+            seenEntry.ackAt = now;
+        }
+    }
+}
+}
+
+void beginIdentity()
+{
+    // Seed before the ADC or wireless drivers start. Actual keys and nonces come from this DRBG.
+    uint8_t entropy[48];
+    bootloader_random_enable();
+    esp_fill_random(entropy, sizeof(entropy));
+    bootloader_random_disable();
+    mbedtls_hmac_drbg_init(&drbg);
+    const auto* hash = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    const bool seeded = hash && mbedtls_hmac_drbg_seed_buf(&drbg, hash, entropy, sizeof(entropy)) == 0;
+    mbedtls_platform_zeroize(entropy, sizeof(entropy));
+
+    Preferences prefs;
+    if (seeded && prefs.begin(Namespace, false)) {
+        if (prefs.isKey(PrivateKeyName)) {
+            identityReady = prefs.getBytesLength(PrivateKeyName) == privateKey.size() &&
+                            prefs.getBytes(PrivateKeyName, privateKey.data(), privateKey.size()) == privateKey.size() &&
+                            MeshCrypto::publicKey(privateKey, publicKey, Random);
+        } else {
+            identityReady = Random.fill(Random.context, privateKey.data(), privateKey.size()) == 0 &&
+                            MeshCrypto::publicKey(privateKey, publicKey, Random) &&
+                            prefs.putBytes(PrivateKeyName, privateKey.data(), privateKey.size()) == privateKey.size();
+        }
+    }
+    if (!identityReady) {
+        MeshCrypto::wipe(privateKey);
+    }
 }
 
 const char* channelName(Preset preset)
@@ -325,6 +535,7 @@ void begin()
     if (load(prefs, candidate) && valid(candidate)) {
         config = candidate;
     }
+    loadPeers();
     pinMode(Board::RadioIrq, INPUT);
     scheduleAnnouncement();
     startRadio();
@@ -388,9 +599,11 @@ void poll()
         transmitting = false;
         if ((flags & RADIOLIB_SX126X_IRQ_TX_DONE) && result == RADIOLIB_ERR_NONE) {
             ++sent;
-            changeNotice("Sent");
-            Serial.printf("Mesh | TX complete | %s\n", channelName(config.preset));
-        } else {
+            if (!ackTx) {
+                changeNotice("Sent");
+                Serial.printf("Mesh | TX complete | %s\n", channelName(config.preset));
+            }
+        } else if (!ackTx) {
             changeNotice("Transmit timed out");
         }
         listen();
@@ -408,20 +621,26 @@ void poll()
         return;
     }
     ++rxFrames;
+    MeshPacket::Header header{};
+    if (!MeshPacket::readHeader(frame, length, header) || (config.ignoreMqtt && header.viaMqtt) ||
+        (header.to != MeshPacket::Broadcast && header.to != localNode) || header.from == localNode) {
+        return;
+    }
+    const auto* directKey = header.encryptedDirect() ? keyFor(header.from) : nullptr;
     MeshPacket::Received packet{};
-    if (MeshPacket::decode(frame, length, channelName(config.preset), localNode, packet) &&
-        !(config.ignoreMqtt && packet.viaMqtt)) {
-        accept(packet, rssi);
+    if (MeshPacket::decode(frame, length, header, channelName(config.preset), localNode, packet, directKey)) {
+        accept(header, packet, rssi, directKey);
     }
 }
 
 void update()
 {
     poll();
+    const uint32_t now = millis();
+    savePeers(now);
     if (suspended || !config.enabled) {
         return;
     }
-    const uint32_t now = millis();
     if (!listening && !transmitting && (!triedStart || now - lastStart >= RetryMs)) {
         startRadio();
         return;
@@ -433,7 +652,9 @@ void update()
                 nextTx = now + 650;
             } else {
                 pendingLength = 0;
-                changeNotice("Channel busy, try later");
+                if (!ackTx) {
+                    changeNotice("Channel busy, try later");
+                }
             }
             return;
         }
@@ -473,6 +694,7 @@ void printStatus()
                   modem.bandwidthKHz, modem.spreadingFactor, modem.codingRate, modem.syncWord,
                   modem.preambleSymbols, config.externalAntenna ? "external" : "internal",
                   config.ignoreMqtt ? "ignored" : "allowed");
+    Serial.printf("Mesh PKI | Identity %s | Known peers %u\n", identityReady ? "ready" : "unavailable", peerCount());
 }
 
 unsigned messageCount()
@@ -493,12 +715,47 @@ const Message* message(unsigned offset)
 void senderName(uint32_t from, char* text, size_t length)
 {
     for (const auto& sender : senders) {
-        if (sender.id == from) {
+        if (sender.id == from && sender.name[0]) {
             strlcpy(text, sender.name, length);
             return;
         }
     }
+    if (const auto* peer = findPeer(from)) {
+        if (peer->name[0]) {
+            strlcpy(text, peer->name, length);
+            return;
+        }
+    }
     snprintf(text, length, "!%08lx", static_cast<unsigned long>(from));
+}
+
+unsigned peerCount()
+{
+    unsigned count = 0;
+    for (const auto& peer : peers.items) {
+        count += peer.node != 0;
+    }
+    return count;
+}
+
+uint32_t peerNode(unsigned index)
+{
+    for (const auto& peer : peers.items) {
+        if (peer.node && index-- == 0) {
+            return peer.node;
+        }
+    }
+    return 0;
+}
+
+bool peerPublicKey(uint32_t node, MeshCrypto::Key& key)
+{
+    const Peer* peer = findPeer(node);
+    if (!peer) {
+        return false;
+    }
+    key = peer->publicKey;
+    return true;
 }
 
 const char* queueText(const char* text)
@@ -512,11 +769,34 @@ const char* queueText(const char* text)
 
 const char* queueNodeInfo()
 {
+    return queueNodeInfoTo(MeshPacket::Broadcast, 0, config.hops);
+}
+
+const char* queueDirect(uint32_t to, const MeshCrypto::Key& expectedKey, const char* text)
+{
     if (const char* reason = cannotQueue()) {
         return reason;
     }
-    return queue(MeshPacket::encodeNodeInfo(pending, channelName(config.preset), localNode, esp_random(),
-                                            config.hops, config.name, config.shortName));
+    if (!identityReady) {
+        return "Device key unavailable";
+    }
+    const Peer* peer = findPeer(to);
+    if (!peer || peer->publicKey != expectedKey) {
+        return "Choose the peer again";
+    }
+    const auto* shared = keyFor(to);
+    if (!shared) {
+        return "Peer key unavailable";
+    }
+    uint32_t packetRandom[2];
+    if (Random.fill(Random.context, reinterpret_cast<uint8_t*>(packetRandom), sizeof(packetRandom)) != 0) {
+        return "Random generator unavailable";
+    }
+    if (!packetRandom[0]) {
+        return "Retry sending";
+    }
+    return queue(MeshPacket::encodeDirect(pending, localNode, to, packetRandom[0], config.hops, text,
+                                          *shared, packetRandom[1]));
 }
 
 const char* sendStatus()
