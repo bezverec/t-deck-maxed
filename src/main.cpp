@@ -48,7 +48,8 @@ NtpMenu ntpMenu;
 WeatherMenu weatherMenu;
 AudioMenu audio;
 Calculator calculator;
-enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, Audio, Calculator, Locked };
+enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
+                    Calculator, Locked };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 Screen screen = Screen::Home;
 int selectedApp = 0;
@@ -68,11 +69,12 @@ constexpr int HomeValueY = HomeClockTop + 3;
 constexpr int HomeValueTextSize = 3;
 constexpr int LockClockTop = 48;
 constexpr int LockClockHeight = 80;
-constexpr char FirmwareVersion[] = "v00.15.03";
+constexpr char FirmwareVersion[] = "v00.16.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
 constexpr Ui::Rect RefreshButton{12, 246, 216, 34};
-constexpr Screen Apps[] = {Screen::Wifi, Screen::Settings, Screen::Diagnostics, Screen::Audio, Screen::Calculator};
+constexpr Screen Apps[] = {Screen::Wifi, Screen::Settings, Screen::Diagnostics, Screen::Radio,
+                           Screen::Recorder, Screen::Calculator};
 constexpr int AppCount = sizeof(Apps) / sizeof(Apps[0]);
 constexpr int VisibleApps = 3;
 constexpr Ui::Rect PreviousApps{12, 216, 66, 31};
@@ -110,6 +112,8 @@ struct LockSleepStatus {
     int64_t sleptUs = 0;
     esp_err_t error = ESP_OK;
     bool wokeOnW = false;
+    bool powerSaving = false;
+    bool wifiPaused = false;
     bool gpsPaused = false;
     bool modemSupplyOff = false;
     bool sampledOnBattery = false;
@@ -440,11 +444,18 @@ const char* screenName(Screen page)
     case Screen::Settings: return "Settings";
     case Screen::Ntp: return "NTP servers";
     case Screen::WeatherPlace: return "Weather place";
-    case Screen::Audio: return "Audio";
+    case Screen::AudioSettings: return "Audio settings";
+    case Screen::Recorder: return "Recorder";
+    case Screen::Radio: return "Internet Radio";
     case Screen::Calculator: return "Calculator";
     case Screen::Locked: return "Locked";
     }
     return "";
+}
+
+bool isAudioScreen(Screen page)
+{
+    return page == Screen::AudioSettings || page == Screen::Recorder || page == Screen::Radio;
 }
 
 void drawWeatherSun(int x, int y)
@@ -547,7 +558,8 @@ void drawHeader()
         display.drawTriangle(15, 19, 23, 12, 31, 19, GxEPD_BLACK);
         display.drawRect(17, 19, 13, 9, GxEPD_BLACK);
         const bool compact = screen == Screen::Diagnostics || screen == Screen::Ntp ||
-                             screen == Screen::WeatherPlace;
+                             screen == Screen::WeatherPlace || screen == Screen::Radio ||
+                             screen == Screen::AudioSettings;
         display.setTextSize(compact ? 1 : 2);
         display.setCursor(44, compact ? 16 : 12);
         display.print(screenName(screen));
@@ -594,7 +606,7 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawLine(x + 3, y + 6, x + 7, y, GxEPD_BLACK);
         display.drawFastHLine(x + 7, y, 6, GxEPD_BLACK);
         break;
-    case Screen::Audio:
+    case Screen::Radio:
         display.fillRect(x - 13, y - 5, 6, 11, GxEPD_BLACK);
         display.fillTriangle(x - 9, y - 5, x + 1, y - 12, x + 1, y + 12, GxEPD_BLACK);
         display.fillTriangle(x - 9, y - 5, x - 9, y + 5, x + 1, y + 12, GxEPD_BLACK);
@@ -602,6 +614,12 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawLine(x + 9, y, x + 5, y + 5, GxEPD_BLACK);
         display.drawLine(x + 9, y - 9, x + 15, y, GxEPD_BLACK);
         display.drawLine(x + 15, y, x + 9, y + 9, GxEPD_BLACK);
+        break;
+    case Screen::Recorder:
+        display.drawRoundRect(x - 5, y - 14, 11, 19, 5, GxEPD_BLACK);
+        display.drawRoundRect(x - 9, y - 5, 19, 14, 6, GxEPD_BLACK);
+        display.drawFastVLine(x, y + 9, 6, GxEPD_BLACK);
+        display.drawFastHLine(x - 5, y + 14, 11, GxEPD_BLACK);
         break;
     case Screen::Calculator:
         display.drawRoundRect(x - 11, y - 14, 22, 28, 3, GxEPD_BLACK);
@@ -615,6 +633,7 @@ void drawAppIcon(Screen app, int x, int y)
     case Screen::Home:
     case Screen::Ntp:
     case Screen::WeatherPlace:
+    case Screen::AudioSettings:
     case Screen::Locked:
         break;
     }
@@ -729,8 +748,15 @@ void drawHome()
         }
         drawAppIcon(Apps[i], card.x + 27, card.y + card.height / 2);
         display.setTextSize(2);
-        display.setCursor(card.x + 53, card.y + (card.height - 16) / 2);
-        display.print(screenName(Apps[i]));
+        if (Apps[i] == Screen::Radio) {
+            display.setCursor(card.x + 53, card.y + 6);
+            display.print("Internet");
+            display.setCursor(card.x + 53, card.y + 24);
+            display.print("Radio");
+        } else {
+            display.setCursor(card.x + 53, card.y + (card.height - 16) / 2);
+            display.print(screenName(Apps[i]));
+        }
     }
     if (firstApp > 0) {
         Ui::button(display, PreviousApps, "< Prev");
@@ -818,13 +844,16 @@ void renderIfNeeded()
             case Screen::Settings: settings.draw(display); break;
             case Screen::Ntp: ntpMenu.draw(display); break;
             case Screen::WeatherPlace: weatherMenu.draw(display); break;
-            case Screen::Audio: audio.draw(display); break;
+            case Screen::AudioSettings:
+            case Screen::Recorder:
+            case Screen::Radio: audio.draw(display); break;
             case Screen::Calculator: calculator.draw(display); break;
             case Screen::Locked:
                 drawLockClock();
                 drawLockWeather();
-                drawCenteredText(276, 2, "W Unlock");
-                drawCenteredText(302, 1, "Space Lights   Space+L Hold");
+                drawCenteredText(273, 1, lockSleep.powerSaving ? "Power saver" : "Normal standby");
+                drawCenteredText(284, 2, "W Unlock");
+                drawCenteredText(306, 1, "Space Lights   Space+L Hold");
                 break;
             }
         } else if (drawReadout) {
@@ -920,8 +949,10 @@ void printLockSleepStatus()
                   digitalRead(Board::KeypadInterrupt) == HIGH ? "high" : "low", interrupt,
                   static_cast<unsigned long>(lockSleep.rejected),
                   static_cast<unsigned long>(lockSleep.rejectCause));
-    Serial.printf("Lock power | GPS paused: %s | Modem supply: %s\n",
-                  lockSleep.gpsPaused ? "yes" : "no", lockSleep.modemSupplyOff ? "off" : "on");
+    Serial.printf("Lock power | Mode: %s | Wi-Fi paused: %s | GPS paused: %s | Modem supply: %s\n",
+                  lockSleep.powerSaving ? "Power saver" : "Normal", lockSleep.wifiPaused ? "yes" : "no",
+                  lockSleep.gpsPaused ? "yes" : "no",
+                  lockSleep.modemSupplyOff ? "off" : "on");
     if (lockSleep.sampledOnBattery) {
         Serial.printf("Lock battery | Average: %+d mA", lockSleep.batteryCurrentMa);
         if (lockSleep.remainingMah >= 0) {
@@ -933,7 +964,7 @@ void printLockSleepStatus()
 
 void sleepWhileLocked()
 {
-    if (screen != Screen::Locked || !keypadWakeReady || sleepFailed ||
+    if (screen != Screen::Locked || !lockSleep.powerSaving || !keypadWakeReady || sleepFailed ||
         redraw || headerRedraw || readoutRedraw || Weather::downloading()) {
         return;
     }
@@ -944,6 +975,7 @@ void sleepWhileLocked()
             return;
         }
         wifiSuspended = true;
+        lockSleep.wifiPaused = true;
         DeviceClock::update(false, 0);
         updateStatusBar();
         Weather::printStatus("Lock offline");
@@ -1005,7 +1037,7 @@ void showScreen(Screen next, InputSource source)
     if (next == screen || (screen == Screen::Settings && !settings.handleKey(Keypad::Delete))) {
         return;
     }
-    if (screen == Screen::Audio) {
+    if (isAudioScreen(screen)) {
         audio.close();
     }
     if (screen == Screen::Wifi) {
@@ -1015,13 +1047,14 @@ void showScreen(Screen next, InputSource source)
         weatherMenu.close();
     }
     if (next == Screen::Settings) {
-        settings.open();
+        settings.open(screen == Screen::Ntp || screen == Screen::WeatherPlace || screen == Screen::AudioSettings);
     } else if (next == Screen::Ntp) {
         ntpMenu.open();
     } else if (next == Screen::WeatherPlace) {
         weatherMenu.open();
-    } else if (next == Screen::Audio) {
-        audio.open();
+    } else if (isAudioScreen(next)) {
+        audio.open(next == Screen::Radio ? AudioMenu::View::Radio :
+                   next == Screen::Recorder ? AudioMenu::View::Recorder : AudioMenu::View::Settings);
     } else if (next == Screen::Diagnostics) {
         displayedGps = Gps::reading();
         lastGpsRefresh = millis();
@@ -1033,7 +1066,8 @@ void showScreen(Screen next, InputSource source)
     }
     if (next == Screen::Locked) {
         lockSleep = {};
-        lockSleep.gpsPaused = Gps::suspend();
+        lockSleep.powerSaving = settings.powerSaving();
+        lockSleep.gpsPaused = lockSleep.powerSaving && Gps::suspend();
         lockSleep.modemSupplyOff = !modemRailEnabled;
         sleepFailed = false;
     } else if (screen == Screen::Locked) {
@@ -1058,6 +1092,19 @@ bool editingText()
     return (screen == Screen::Wifi && wifi.page() == WifiMenu::Page::Password) ||
            (screen == Screen::Ntp && ntpMenu.editing()) ||
            (screen == Screen::WeatherPlace && weatherMenu.editing());
+}
+
+Screen settingsSubpage()
+{
+    if (settings.audioSelected()) {
+        return Screen::AudioSettings;
+    }
+    return settings.weatherSelected() ? Screen::WeatherPlace : Screen::Ntp;
+}
+
+Screen audioBackScreen()
+{
+    return screen == Screen::AudioSettings ? Screen::Settings : Screen::Home;
 }
 
 void handleKey(Keypad::Key key, InputSource source)
@@ -1097,8 +1144,10 @@ void handleKey(Keypad::Key key, InputSource source)
         }
         return;
     }
-    if (screen == Screen::Audio) {
-        audio.handleKey(ch);
+    if (isAudioScreen(screen)) {
+        if (audio.handleKey(ch)) {
+            showScreen(audioBackScreen(), source);
+        }
         return;
     }
     if (screen == Screen::Calculator) {
@@ -1124,7 +1173,9 @@ void handleKey(Keypad::Key key, InputSource source)
         } else if (ch == 'd') {
             showScreen(Screen::Diagnostics, source);
         } else if (ch == 'u') {
-            showScreen(Screen::Audio, source);
+            showScreen(Screen::Recorder, source);
+        } else if (ch == 'm') {
+            showScreen(Screen::Radio, source);
         } else if (ch == 'c') {
             showScreen(Screen::Calculator, source);
         } else if (ch == 'l' && keypadReady) {
@@ -1135,10 +1186,9 @@ void handleKey(Keypad::Key key, InputSource source)
     if (screen == Screen::Settings) {
         if (ch == Keypad::Delete) {
             showScreen(Screen::Home, source);
-        } else if (ch == Keypad::Enter && settings.ntpSelected()) {
-            showScreen(Screen::Ntp, source);
-        } else if (ch == Keypad::Enter && settings.weatherSelected()) {
-            showScreen(Screen::WeatherPlace, source);
+        } else if (ch == Keypad::Enter &&
+                   (settings.ntpSelected() || settings.weatherSelected() || settings.audioSelected())) {
+            showScreen(settingsSubpage(), source);
         } else {
             settings.handleKey(ch);
         }
@@ -1215,8 +1265,7 @@ void handleTouch()
     case Screen::Wifi: wifi.handleTap(touch.x, touch.y); break;
     case Screen::Settings:
         if (settings.handleTap(touch.x, touch.y)) {
-            showScreen(settings.weatherSelected() ? Screen::WeatherPlace : Screen::Ntp,
-                       InputSource::Touch);
+            showScreen(settingsSubpage(), InputSource::Touch);
         }
         break;
     case Screen::Ntp:
@@ -1229,7 +1278,13 @@ void handleTouch()
             showScreen(Screen::Settings, InputSource::Touch);
         }
         break;
-    case Screen::Audio: audio.handleTap(touch.x, touch.y); break;
+    case Screen::AudioSettings:
+    case Screen::Recorder:
+    case Screen::Radio:
+        if (audio.handleTap(touch.x, touch.y)) {
+            showScreen(audioBackScreen(), InputSource::Touch);
+        }
+        break;
     case Screen::Calculator: readoutRedraw |= calculator.handleTap(touch.x, touch.y); break;
     case Screen::Diagnostics:
         if (RefreshButton.contains(touch.x, touch.y)) {
@@ -1281,24 +1336,20 @@ void pollInputs()
             }
         } else if (ch == 't') {
             DeviceClock::printStatus();
-        } else if (ch == 'p') {
+        } else if (ch == 'p' && screen != Screen::Recorder) {
             settings.printStatus();
         } else if (ch == 'z') {
             printLockSleepStatus();
-        } else if (ch == 'o') {
-            if (screen == Screen::Audio) {
-                audio.handleKey(ch);
-            } else {
-                Weather::printStatus();
-                Weather::printSource();
-            }
+        } else if (ch == 'o' && !isAudioScreen(screen)) {
+            Weather::printStatus();
+            Weather::printSource();
         } else if (ch == ' ' && !editingText()) {
             handleKey({' ', 0, 0}, InputSource::Usb);
         } else if (screen == Screen::Locked) {
             if (ch == 'w') {
                 handleKey({'w', 0, 0}, InputSource::Usb);
             }
-        } else if (ch == 'r') {
+        } else if (ch == 'r' && !isAudioScreen(screen)) {
             if (wifi.page() == WifiMenu::Page::Networks) {
                 wifi.startScan();
             }
@@ -1311,10 +1362,10 @@ void pollInputs()
             audio.printStatus();
         } else if (ch == 'y') {
             CardRecordings::printStatus();
-        } else if (screen == Screen::Audio &&
-                   (ch == 'e' || ch == 'a' || ch == 'd' || ch == 'l' || ch == 'm' ||
-                    ch == 's' || ch == 'w' || ch == '\n' || ch == '\b' || ch == 127)) {
-            audio.handleKey(ch == 127 ? Keypad::Delete : static_cast<char>(ch));
+        } else if (isAudioScreen(screen) &&
+                   (ch == 'e' || ch == 'a' || ch == 'd' || ch == 'h' || ch == 'l' || ch == 'o' ||
+                    ch == 'p' || ch == 'r' || ch == 's' || ch == 'w' || ch == '\n' || ch == '\b' || ch == 127)) {
+            handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
         } else if (ch == 'b') {
             updateStatusBar(true);
             printStatusBar();
@@ -1327,7 +1378,7 @@ void pollInputs()
             }
         } else if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Ntp ||
                    screen == Screen::WeatherPlace) {
-            if (ch == 'h' || ch == 'g' || ch == 'd' || ch == 'u' || ch == 'c' || ch == 'w' || ch == 's' ||
+            if (ch == 'h' || ch == 'g' || ch == 'd' || ch == 'u' || ch == 'm' || ch == 'c' || ch == 'w' || ch == 's' ||
                 ch == 'a' || ch == 'l' || ch == '\n' || ch == '\b' || ch == 127) {
                 handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
             }
@@ -1428,7 +1479,7 @@ void loop()
     if (weatherMenu.takeRedraw() && screen == Screen::WeatherPlace) {
         redraw = true;
     }
-    if (audio.takeRedraw() && screen == Screen::Audio) {
+    if (audio.takeRedraw() && isAudioScreen(screen)) {
         redraw = true;
     }
     if (screen == Screen::Diagnostics) {

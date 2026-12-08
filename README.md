@@ -14,15 +14,15 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Audio**, and **Calculator** three at a time. Use **W/S** to move through the list and **Enter** to open the selection. On the touch screen, use **Prev** and **Next** to scroll, then tap an app. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field.
+Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, and **Calculator** three at a time. Use **W/S** to move through the list and **Enter** to open the selection. On the touch screen, use **Prev** and **Next** to scroll, then tap an app. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field.
 
-Tap **Lock** on Home or press **L** to lock the device. The e-paper shows the local clock, date, cached weather, and status bar. In normal use both lights turn off, and the ESP32-S3 enters light sleep between clock updates and key events. Press **W** to unlock and return Home. Touch and bezel buttons have no effect while locked.
+Tap **Lock** on Home or press **L** to lock the device. The e-paper shows the local clock, date, cached weather, and selected lock mode. Both lights turn off. Press **W** to unlock and return Home.
 
 Press **Space** to light the screen and keyboard for ten seconds. Press it again to end the preview early. Hold **Space** and press **L** to keep both lights on until you repeat the shortcut or turn off the device. These shortcuts work while locked and use temporary brightness when a saved light level is zero. The processor stays awake while the shortcut is keeping the lights on. Space and L retain their normal text-entry behavior in the Wi-Fi and NTP editors.
 
-Wi-Fi pauses during light sleep. After unlocking, a previously connected device tries its saved network again. USB serial `l` can start the lock, and the USB port disconnects while the processor sleeps. Reopen the serial monitor after pressing **W**. Send `z` to see the last lock session's timer wakes, keypad wakes, and sleep duration. `W wake: yes` confirms that the W press was processed after a GPIO wake.
+In **Settings → Lock mode**, choose **Normal** or **Power saver**. **Normal** is the default and keeps the processor, Wi-Fi, and GPS active while locked. **Power saver** pauses Wi-Fi and GPS and puts the ESP32-S3 in light sleep between clock updates and key events. After unlocking, Wi-Fi reconnects to its saved network and GPS starts acquiring again. The clock keeps running from its last synchronization.
 
-The GPS receiver powers down while locked and starts acquiring again after unlocking. The clock keeps running from its last synchronization. After its diagnostic check, the modem shuts down before the firmware disconnects its supply. **Diagnostics** and USB serial `b` show the battery gauge's average signed current and remaining capacity. For a battery-only lock measurement, disconnect USB, leave the device locked for about two minutes, press **W**, and reconnect USB. Send `z` for the latest battery sample collected after a sleep interval.
+USB serial `l` can start the lock. In **Power saver**, USB disconnects while the processor sleeps. Reopen the serial monitor after pressing **W**. Send `z` for the selected mode and the last session's sleep and keypad wake statistics. For a battery-only check, unplug USB and leave the device locked in **Power saver** for about two minutes. Wake with **W**, reconnect USB, and send `z` to read the last sample. **Diagnostics** and USB serial `b` show the battery gauge's current reading and remaining capacity.
 
 ## Weather
 
@@ -44,25 +44,27 @@ On startup, the device tries the saved network first. If it has no profile or ca
 
 ## Device settings
 
-Open Settings from Home or press **G** from the Wi-Fi list or IP screen. Tap **−** and **+** to adjust the display front light and keyboard backlight in 10% steps. From the keyboard, use **W** and **S** to move between rows and **A** and **D** to adjust each light.
+Open Settings from Home or press **G** from the Wi-Fi list or IP screen. Use **W/S** or tap **Prev/Next** to browse the settings rows. Tap **−/+** or press **A/D** to adjust the display front light and keyboard backlight in 10% steps.
 
 Tap **Vibrations** or press **Enter** on that row to toggle feedback. **A** turns it off and **D** turns it on. With vibrations enabled, tap **Test vibration** or press **Enter** on that row to play a brief double click. Leaving Settings saves the values for the next boot. **H** and **Del** both save and return home.
 
 Over USB serial, send `p` to read the current settings and PWM duty values. Send `g` to open the menu, then use `w`, `s`, `a`, `d`, a newline (Enter), and Backspace in the menu.
 
-## Audio
+## Recorder
 
-Open **Audio** from Home. Tap **Record** or press **R** to capture up to ten seconds with the built-in microphone. Tap **Stop recording** or press **R** again to stop early. Tap **Play recording** or press **P** to play the current clip. One clip stays in RAM until the next recording or a restart.
+Open **Recorder** from Home or press **U**. Tap **Record** or press **R** to capture up to ten seconds with the built-in microphone. Tap **Stop recording** or press **R** again to stop early. Tap **Play recording** or press **P** to play the current clip. One clip stays in RAM until the next recording or a restart.
 
 Insert a FAT32 microSD card before powering on. When a card is mounted, the firmware automatically saves completed clips as `/recordings/REC00001.WAV`, `REC00002.WAV`, and so on. The files are 16 kHz, 16-bit mono PCM. Use **Save to SD** or **S** to retry saving the current RAM clip after a card or write error. The firmware preserves existing files and ignores incomplete temporary files.
 
-Open **Card recordings** or press **L** to browse the saved clips, newest first. Tap a clip or select it using **W/S** and **Enter** to play it. **Del** stops playback or returns to Audio. **Rescan** remounts the card and refreshes the list. When a card is unavailable, you can still record and play the current clip from RAM.
+Open **Card recordings** or press **L** to browse the saved clips, newest first. Tap a clip or select it using **W/S** and **Enter** to play it. **Del** stops playback or returns to Recorder. **Rescan** remounts the card and refreshes the list. When a card is unavailable, you can still record and play the current clip from RAM. USB serial `y` reports the card status.
 
-Use **−/+** or **A/D** to adjust playback volume. The firmware saves that setting as it changes. Tap **Test tone** or press **E** to check the selected output. **Del** stops an active recording or playback. Over USB serial, send `u` from Home to open Audio, `e` to play the tone there, `x` to read audio status, or `y` to check the card.
+## Internet Radio
 
-Tap **Speaker / Headphones** or press **O** while Audio is idle to select the output. **Headphones** plays through the audio jack with the internal speaker amplifier powered off. The output choice is saved. The jack's microphone contact is grounded on this board, so recording uses the built-in microphone.
+Open **Internet Radio** from Home or press **M**. With Wi-Fi connected, tap a station or select it with **W/S** and **Enter**. Available stations are Radiožurnál, Dvojka, Vltava, and Jazz. Use **−/+** or **A/D** to change the shared volume during playback. Tap the active station or press **Del** to stop. Leaving Internet Radio also stops playback. The same radio keys work over USB serial.
 
-Open **Internet radio** or press **M** in Audio once Wi-Fi is connected. Tap a station or select it with **W/S** and **Enter**. The built-in list plays the Czech Radio MP3 streams for Radiožurnál, Dvojka, Vltava, and Jazz. Use **−/+** or **A/D** to change the shared volume during playback. Tap the active station or press **Del** to stop. Tap **Back** to return to Audio. Playback also stops when leaving Audio. The same radio keys work over USB serial.
+## Audio settings
+
+Open **Settings → Audio** to adjust the saved volume, choose **Speaker / Headphones**, or play a **Test tone**. The keyboard shortcuts on this page are **A/D** for volume, **O** for output, and **E** for the test tone. Recorder and Internet Radio use the same preferences. USB serial `x` shows the audio status.
 
 ## Calculator
 
@@ -102,7 +104,7 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 2. microSD. Audio saves and opens WAV clips on the card. A general file browser and offline files remain future work.
 3. Power and field testing. Measure battery use while locked and verify GPS and GPS time sync outdoors.
    - Plan the locked power policy alongside incoming LoRa messages and cellular calls. In normal mode, keep the LoRa receiver listening and the cellular modem registered when those services are enabled. Verify on hardware that a LoRa receive interrupt and the modem's ring indication can wake the ESP32 and deliver an alert while the keypad stays locked. Keep the processor awake for an enabled service until that wake path passes testing.
-   - Add an optional power-saving mode that can suspend reception to extend standby time. Show which incoming services are paused before enabling the mode and on the lock screen.
+   - Lock mode now offers **Normal** and **Power saver**. Extend the mode to show which incoming services are paused when LoRa and cellular reception are added.
 4. Weather. The lock screen shows cached current conditions and a three-day forecast for a city found by name, a preset city, or GPS location. [Open-Meteo Forecast API](https://open-meteo.com/en/docs) · [Geocoding API](https://open-meteo.com/en/docs/geocoding-api)
 5. Internet radio. Audio streams four built-in Czech Radio stations over Wi-Fi using the shared volume and output controls.
 6. Games and experiments.

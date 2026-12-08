@@ -7,20 +7,21 @@
 
 class AudioMenu {
 public:
+    enum class View { Recorder, Library, Radio, Settings };
+
     void begin();
-    void open();
+    void open(View view);
     void close();
     void update();
     void updateStorage();
-    void handleKey(char key);
-    void handleTap(int x, int y);
+    bool handleKey(char key);
+    bool handleTap(int x, int y);
     void draw(Adafruit_GFX& display) const;
     void printStatus() const;
     bool takeRedraw();
 
 private:
     enum class State { Idle, Recording, Playing, Tone, RadioConnecting, RadioPlaying };
-    enum class View { Controls, Library, Radio };
     static constexpr unsigned BlockSize = 256;
 
     void adjustVolume(int step);
@@ -33,10 +34,11 @@ private:
     void moveSelection(int step);
     void playCardRecording();
     void drawLibrary(Adafruit_GFX& display) const;
-    void openRadio();
     void playRadio(unsigned station);
     void handleRadioKey(char key);
     void drawRadio(Adafruit_GFX& display) const;
+    void drawVolume(Adafruit_GFX& display) const;
+    void drawSettings(Adafruit_GFX& display) const;
     bool radioActive() const;
     void finish(const char* message);
     void updateCapture();
@@ -59,7 +61,7 @@ private:
     bool codecDetected_ = false;
     bool headphones_ = false;
     bool savePending_ = false;
-    View view_ = View::Controls;
+    View view_ = View::Recorder;
     CardRecordings::Page page_;
     unsigned selected_ = 0;
     unsigned selectedStation_ = 0;

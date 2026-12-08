@@ -15,6 +15,7 @@
 namespace {
 constexpr char SettingsNamespace[] = "tdeck-ui";
 constexpr char SettingsKey[] = "settings-v1";
+constexpr char PowerSavingKey[] = "power-save";
 constexpr uint8_t DisplayPwm = 0;
 constexpr uint8_t KeyboardPwm = 1;
 constexpr uint32_t PwmFrequency = 5000;
@@ -29,6 +30,9 @@ constexpr uint8_t ErmLibrary = 1;
 constexpr uint8_t FeedbackEffect = 3;  // Strong click at 30%.
 constexpr uint8_t TestEffect = 11;     // Double click at 60%.
 constexpr uint32_t EffectTimeoutMs = 600;
+constexpr int VisibleRows = 6;
+constexpr Ui::Rect Previous{12, 241, 66, 27};
+constexpr Ui::Rect Next{162, 241, 66, 27};
 
 Ui::Rect settingsRow(int row)
 {
@@ -55,15 +59,16 @@ void DeviceSettings::begin()
 {
     Preferences storage;
     uint8_t stored[5] = {};
-    if (storage.begin(SettingsNamespace) && storage.isKey(SettingsKey)) {
-        const size_t size = storage.getBytes(SettingsKey, stored, sizeof(stored));
+    if (storage.begin(SettingsNamespace)) {
+        const size_t size = storage.isKey(SettingsKey) ? storage.getBytes(SettingsKey, stored, sizeof(stored)) : 0;
         if (size >= 3 && size <= sizeof(stored) && stored[0] <= 100 &&
             stored[1] <= 100 && stored[2] <= 1) {
             const auto timeMode = stored[3] < static_cast<uint8_t>(DeviceClock::Mode::Count) ?
                                   static_cast<DeviceClock::Mode>(stored[3]) : DeviceClock::Mode::Auto;
             legacyWeatherPlace_ = stored[4];
-            values_ = {stored[0], stored[1], stored[2] != 0, timeMode};
+            values_ = {stored[0], stored[1], stored[2] != 0, timeMode, false};
         }
+        values_.powerSaving = storage.isKey(PowerSavingKey) && storage.getBool(PowerSavingKey);
     }
     saved_ = values_;
     DeviceClock::setMode(values_.timeMode);
@@ -82,9 +87,12 @@ void DeviceSettings::begin()
     printStatus();
 }
 
-void DeviceSettings::open()
+void DeviceSettings::open(bool keepSelection)
 {
-    row_ = DisplayLight;
+    if (!keepSelection) {
+        row_ = DisplayLight;
+        firstRow_ = 0;
+    }
     notice_ = "";
     redraw_ = true;
 }
@@ -133,8 +141,10 @@ void DeviceSettings::setLightsSuspended(bool suspended)
 
 bool DeviceSettings::save()
 {
-    if (values_.display == saved_.display && values_.keyboard == saved_.keyboard &&
-        values_.vibrations == saved_.vibrations && values_.timeMode == saved_.timeMode) {
+    const bool uiChanged = values_.display != saved_.display || values_.keyboard != saved_.keyboard ||
+                           values_.vibrations != saved_.vibrations || values_.timeMode != saved_.timeMode;
+    const bool modeChanged = values_.powerSaving != saved_.powerSaving;
+    if (!uiChanged && !modeChanged) {
         return true;
     }
 
@@ -143,7 +153,8 @@ bool DeviceSettings::save()
                               static_cast<uint8_t>(values_.timeMode), legacyWeatherPlace_};
     Preferences storage;
     if (!storage.begin(SettingsNamespace) ||
-        storage.putBytes(SettingsKey, stored, sizeof(stored)) != sizeof(stored)) {
+        (uiChanged && storage.putBytes(SettingsKey, stored, sizeof(stored)) != sizeof(stored)) ||
+        (modeChanged && storage.putBool(PowerSavingKey, values_.powerSaving) != 1)) {
         notice_ = "Save failed. Try leaving again.";
         redraw_ = true;
         Serial.println("Device settings save failed.");
@@ -272,6 +283,7 @@ bool DeviceSettings::handleKey(char key)
         const int next = row_ + (key == 'w' ? -1 : 1);
         if (next >= 0 && next < RowCount) {
             row_ = static_cast<Row>(next);
+            firstRow_ = std::max(next - VisibleRows + 1, std::min(firstRow_, next));
             playFeedback();
             redraw_ = true;
         }
@@ -296,6 +308,14 @@ bool DeviceSettings::handleKey(char key)
         }
     } else if (row_ == Vibrations) {
         setVibrations(key == 'd' || (key == Keypad::Enter && !values_.vibrations));
+    } else if (row_ == LockMode) {
+        const bool saving = key == 'd' || (key == Keypad::Enter && !values_.powerSaving);
+        if (saving != values_.powerSaving) {
+            values_.powerSaving = saving;
+            notice_ = saving ? "Wi-Fi and GPS pause in lock." : "Wi-Fi and GPS stay active.";
+            playFeedback();
+            printStatus();
+        }
     } else if (row_ == TimeMode) {
         const int count = static_cast<int>(DeviceClock::Mode::Count);
         const int offset = key == 'a' ? count - 1 : 1;
@@ -327,14 +347,26 @@ bool DeviceSettings::takeRedraw()
 
 bool DeviceSettings::handleTap(int x, int y)
 {
-    for (int i = 0; i < RowCount; ++i) {
-        const Ui::Rect row = settingsRow(i);
+    if (Previous.contains(x, y) && firstRow_ > 0) {
+        --firstRow_;
+        row_ = static_cast<Row>(std::min<int>(row_, firstRow_ + VisibleRows - 1));
+        redraw_ = true;
+        return false;
+    }
+    if (Next.contains(x, y) && firstRow_ + VisibleRows < RowCount) {
+        ++firstRow_;
+        row_ = static_cast<Row>(std::max<int>(row_, firstRow_));
+        redraw_ = true;
+        return false;
+    }
+    for (int slot = 0; slot < VisibleRows; ++slot) {
+        const Ui::Rect row = settingsRow(slot);
         if (!row.contains(x, y)) {
             continue;
         }
-        row_ = static_cast<Row>(i);
+        row_ = static_cast<Row>(firstRow_ + slot);
         redraw_ = true;
-        if (row_ == NtpServers || row_ == WeatherPlace) {
+        if (row_ == NtpServers || row_ == WeatherPlace || row_ == AudioSettings) {
             return true;
         }
         if (row_ == DisplayLight || row_ == KeyboardLight) {
@@ -355,7 +387,7 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
 {
     constexpr int Left = 12;
     const char* labels[] = {"Display light", "Keyboard light", "Vibrations", "Test vibration",
-                            "Time mode", "NTP servers", "Weather place"};
+                            "Time mode", "NTP servers", "Weather place", "Lock mode", "Audio"};
     const String values[] = {
         String(values_.display) + "%",
         String(values_.keyboard) + "%",
@@ -364,11 +396,14 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
         DeviceClock::modeLabel(values_.timeMode),
         "Edit",
         "Choose",
+        values_.powerSaving ? "Power saver" : "Normal",
+        "Open",
     };
 
     display.setTextSize(1);
-    for (int i = 0; i < RowCount; ++i) {
-        const Ui::Rect row = settingsRow(i);
+    for (int slot = 0; slot < VisibleRows; ++slot) {
+        const int i = firstRow_ + slot;
+        const Ui::Rect row = settingsRow(slot);
         display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
         if (row_ == i) {
             display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
@@ -385,6 +420,16 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
             Ui::button(display, {row.x + 121, row.y + 2, 92, row.height - 4}, values[i].c_str());
         }
     }
+    if (firstRow_ > 0) {
+        Ui::button(display, Previous, "< Prev");
+    }
+    if (firstRow_ + VisibleRows < RowCount) {
+        Ui::button(display, Next, "Next >");
+    }
+    char position[18];
+    snprintf(position, sizeof(position), "%d-%d / %d", firstRow_ + 1, firstRow_ + VisibleRows, RowCount);
+    display.setCursor((display.width() - 6 * static_cast<int>(strlen(position))) / 2, 250);
+    display.print(position);
     display.setCursor(Left, 275);
     display.print(notice_);
     display.drawFastHLine(Left, 286, display.width() - 2 * Left, GxEPD_BLACK);
@@ -398,9 +443,10 @@ void DeviceSettings::printStatus() const
 {
     const char* lights = lightOverride_ == LightOverride::Held ? "hold" :
                         lightOverride_ == LightOverride::Timed ? "timed" : "normal";
-    Serial.printf("Settings | Display: %u%% (PWM %lu) | Keyboard: %u%% (PWM %lu) | Vibrations: %s | DRV2605: %s | Lights: %s\n",
+    Serial.printf("Settings | Display: %u%% (PWM %lu) | Keyboard: %u%% (PWM %lu) | Vibrations: %s | DRV2605: %s | Lights: %s | Lock mode: %s\n",
                   static_cast<unsigned>(values_.display), static_cast<unsigned long>(ledcRead(DisplayPwm)),
                   static_cast<unsigned>(values_.keyboard), static_cast<unsigned long>(ledcRead(KeyboardPwm)),
                   values_.vibrations ? "On" : "Off",
-                  motorReady_ ? "ready" : (values_.vibrations ? "unavailable" : "off"), lights);
+                  motorReady_ ? "ready" : (values_.vibrations ? "unavailable" : "off"), lights,
+                  values_.powerSaving ? "Power saver" : "Normal");
 }
