@@ -11,6 +11,7 @@ constexpr uint8_t AudioAddress = 0x18;
 constexpr int TouchInterrupt = 12;
 constexpr uint8_t ExpanderAddress = 0x20;
 constexpr uint8_t KeypadAddress = 0x34;
+constexpr int KeypadInterrupt = 15;
 constexpr uint8_t FuelGaugeAddress = 0x55;
 constexpr uint8_t HapticAddress = 0x5A;
 constexpr uint8_t Sy6970Address = 0x6A;

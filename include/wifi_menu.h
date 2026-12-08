@@ -11,12 +11,15 @@ public:
     enum class Page { Scanning, Networks, Password, Connecting, Connected };
 
     void begin();
+    bool suspendForSleep();
+    void resumeAfterSleep();
     void startScan(const char* notice = "");
     void update();
     void handleKey(Keypad::Key key, bool shifted);
     void handleTap(int x, int y);
     void draw(Adafruit_GFX& display) const;
     void printStatus() const;
+    void hidePassword();
     Page page() const { return page_; }
     bool takeRedraw();
 
@@ -51,6 +54,9 @@ private:
     Input input_ = Input::Lower;
     char password_[65] = {};
     size_t passwordLength_ = 0;
+    bool passwordVisible_ = false;
+    bool lastCharacterVisible_ = false;
+    uint32_t lastCharacterAt_ = 0;
     String activeSsid_;
     IPAddress ip_;
     const char* notice_ = "";

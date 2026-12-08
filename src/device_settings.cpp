@@ -10,6 +10,7 @@
 #include "board_pins.h"
 #include "keypad_layout.h"
 #include "ui_layout.h"
+#include "weather.h"
 
 namespace {
 constexpr char SettingsNamespace[] = "tdeck-ui";
@@ -19,6 +20,9 @@ constexpr uint8_t KeyboardPwm = 1;
 constexpr uint32_t PwmFrequency = 5000;
 constexpr uint8_t PwmBits = 8;
 constexpr uint8_t BrightnessStep = 10;
+constexpr uint32_t LightPreviewMs = 10000;
+constexpr uint8_t PreviewDisplay = 40;
+constexpr uint8_t PreviewKeyboard = 30;
 
 constexpr uint8_t Standby = 0x40;
 constexpr uint8_t ErmLibrary = 1;
@@ -28,17 +32,17 @@ constexpr uint32_t EffectTimeoutMs = 600;
 
 Ui::Rect settingsRow(int row)
 {
-    return {12, 45 + row * 38, 216, 34};
+    return {12, 45 + row * 32, 216, 30};
 }
 
 Ui::Rect decrease(Ui::Rect row)
 {
-    return {row.x + 121, row.y + 3, 26, 30};
+    return {row.x + 121, row.y + 2, 26, row.height - 4};
 }
 
 Ui::Rect increase(Ui::Rect row)
 {
-    return {row.x + 187, row.y + 3, 26, 30};
+    return {row.x + 187, row.y + 2, 26, row.height - 4};
 }
 
 uint32_t brightnessDuty(uint8_t percent)
@@ -50,18 +54,20 @@ uint32_t brightnessDuty(uint8_t percent)
 void DeviceSettings::begin()
 {
     Preferences storage;
-    uint8_t stored[4] = {};
+    uint8_t stored[5] = {};
     if (storage.begin(SettingsNamespace) && storage.isKey(SettingsKey)) {
         const size_t size = storage.getBytes(SettingsKey, stored, sizeof(stored));
-        if ((size == 3 || size == sizeof(stored)) && stored[0] <= 100 &&
+        if (size >= 3 && size <= sizeof(stored) && stored[0] <= 100 &&
             stored[1] <= 100 && stored[2] <= 1) {
             const auto timeMode = stored[3] < static_cast<uint8_t>(DeviceClock::Mode::Count) ?
                                   static_cast<DeviceClock::Mode>(stored[3]) : DeviceClock::Mode::Auto;
+            legacyWeatherPlace_ = stored[4];
             values_ = {stored[0], stored[1], stored[2] != 0, timeMode};
         }
     }
     saved_ = values_;
     DeviceClock::setMode(values_.timeMode);
+    Weather::useLegacyPlace(legacyWeatherPlace_);
 
     ledcSetup(DisplayPwm, PwmFrequency, PwmBits);
     ledcSetup(KeyboardPwm, PwmFrequency, PwmBits);
@@ -85,8 +91,44 @@ void DeviceSettings::open()
 
 void DeviceSettings::applyLights() const
 {
-    ledcWrite(DisplayPwm, brightnessDuty(values_.display));
-    ledcWrite(KeyboardPwm, brightnessDuty(values_.keyboard));
+    if (lightOverrideActive()) {
+        ledcWrite(DisplayPwm, brightnessDuty(values_.display ? values_.display : PreviewDisplay));
+        ledcWrite(KeyboardPwm, brightnessDuty(values_.keyboard ? values_.keyboard : PreviewKeyboard));
+        return;
+    }
+    ledcWrite(DisplayPwm, lightsSuspended_ ? 0 : brightnessDuty(values_.display));
+    ledcWrite(KeyboardPwm, lightsSuspended_ ? 0 : brightnessDuty(values_.keyboard));
+}
+
+void DeviceSettings::toggleLightPreview()
+{
+    if (lightOverride_ == LightOverride::Timed) {
+        stopLightPreview();
+    } else if (lightOverride_ == LightOverride::None) {
+        lightPreviewStarted_ = millis();
+        lightOverride_ = LightOverride::Timed;
+        applyLights();
+    }
+}
+
+void DeviceSettings::toggleLightHold()
+{
+    lightOverride_ = lightOverride_ == LightOverride::Held ? LightOverride::None : LightOverride::Held;
+    applyLights();
+}
+
+void DeviceSettings::stopLightPreview()
+{
+    if (lightOverride_ == LightOverride::Timed) {
+        lightOverride_ = LightOverride::None;
+        applyLights();
+    }
+}
+
+void DeviceSettings::setLightsSuspended(bool suspended)
+{
+    lightsSuspended_ = suspended;
+    applyLights();
 }
 
 bool DeviceSettings::save()
@@ -98,7 +140,7 @@ bool DeviceSettings::save()
 
     const uint8_t stored[] = {values_.display, values_.keyboard,
                               static_cast<uint8_t>(values_.vibrations),
-                              static_cast<uint8_t>(values_.timeMode)};
+                              static_cast<uint8_t>(values_.timeMode), legacyWeatherPlace_};
     Preferences storage;
     if (!storage.begin(SettingsNamespace) ||
         storage.putBytes(SettingsKey, stored, sizeof(stored)) != sizeof(stored)) {
@@ -192,6 +234,9 @@ void DeviceSettings::playFeedback()
 
 void DeviceSettings::update()
 {
+    if (lightOverride_ == LightOverride::Timed && millis() - lightPreviewStarted_ >= LightPreviewMs) {
+        stopLightPreview();
+    }
     if (!playing_) {
         return;
     }
@@ -289,7 +334,7 @@ bool DeviceSettings::handleTap(int x, int y)
         }
         row_ = static_cast<Row>(i);
         redraw_ = true;
-        if (row_ == NtpServers) {
+        if (row_ == NtpServers || row_ == WeatherPlace) {
             return true;
         }
         if (row_ == DisplayLight || row_ == KeyboardLight) {
@@ -310,7 +355,7 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
 {
     constexpr int Left = 12;
     const char* labels[] = {"Display light", "Keyboard light", "Vibrations", "Test vibration",
-                            "Time mode", "NTP servers"};
+                            "Time mode", "NTP servers", "Weather place"};
     const String values[] = {
         String(values_.display) + "%",
         String(values_.keyboard) + "%",
@@ -318,6 +363,7 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
         testing_ ? "Running" : "Test",
         DeviceClock::modeLabel(values_.timeMode),
         "Edit",
+        "Choose",
     };
 
     display.setTextSize(1);
@@ -327,15 +373,16 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
         if (row_ == i) {
             display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
         }
-        display.setCursor(row.x + 12, row.y + 14);
+        const int centerY = row.y + (row.height - 8) / 2;
+        display.setCursor(row.x + 12, centerY);
         display.print(labels[i]);
         if (i == DisplayLight || i == KeyboardLight) {
             Ui::button(display, decrease(row), "-");
             Ui::button(display, increase(row), "+");
-            display.setCursor(row.x + 167 - 3 * static_cast<int>(values[i].length()), row.y + 14);
+            display.setCursor(row.x + 167 - 3 * static_cast<int>(values[i].length()), centerY);
             display.print(values[i]);
         } else {
-            Ui::button(display, {row.x + 121, row.y + 3, 92, 30}, values[i].c_str());
+            Ui::button(display, {row.x + 121, row.y + 2, 92, row.height - 4}, values[i].c_str());
         }
     }
     display.setCursor(Left, 275);
@@ -349,9 +396,11 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
 
 void DeviceSettings::printStatus() const
 {
-    Serial.printf("Settings | Display: %u%% (PWM %lu) | Keyboard: %u%% (PWM %lu) | Vibrations: %s | DRV2605: %s\n",
+    const char* lights = lightOverride_ == LightOverride::Held ? "hold" :
+                        lightOverride_ == LightOverride::Timed ? "timed" : "normal";
+    Serial.printf("Settings | Display: %u%% (PWM %lu) | Keyboard: %u%% (PWM %lu) | Vibrations: %s | DRV2605: %s | Lights: %s\n",
                   static_cast<unsigned>(values_.display), static_cast<unsigned long>(ledcRead(DisplayPwm)),
                   static_cast<unsigned>(values_.keyboard), static_cast<unsigned long>(ledcRead(KeyboardPwm)),
                   values_.vibrations ? "On" : "Off",
-                  motorReady_ ? "ready" : (values_.vibrations ? "unavailable" : "off"));
+                  motorReady_ ? "ready" : (values_.vibrations ? "unavailable" : "off"), lights);
 }

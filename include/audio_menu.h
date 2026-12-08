@@ -2,6 +2,7 @@
 
 #include <Adafruit_GFX.h>
 
+#include "audio_codec.h"
 #include "card_recordings.h"
 
 class AudioMenu {
@@ -18,7 +19,9 @@ public:
     bool takeRedraw();
 
 private:
-    enum class State { Idle, Recording, Playing, Tone };
+    enum class State { Idle, Recording, Playing, Tone, RadioConnecting, RadioPlaying };
+    enum class View { Controls, Library, Radio };
+    static constexpr unsigned BlockSize = 256;
 
     void adjustVolume(int step);
     void toggleOutput();
@@ -30,9 +33,15 @@ private:
     void moveSelection(int step);
     void playCardRecording();
     void drawLibrary(Adafruit_GFX& display) const;
+    void openRadio();
+    void playRadio(unsigned station);
+    void handleRadioKey(char key);
+    void drawRadio(Adafruit_GFX& display) const;
+    bool radioActive() const;
     void finish(const char* message);
     void updateCapture();
     void updatePlayback();
+    void updateRadio();
 
     int16_t* recording_ = nullptr;
     int16_t* cardRecording_ = nullptr;
@@ -50,9 +59,16 @@ private:
     bool codecDetected_ = false;
     bool headphones_ = false;
     bool savePending_ = false;
-    bool browsing_ = false;
+    View view_ = View::Controls;
     CardRecordings::Page page_;
     unsigned selected_ = 0;
+    unsigned selectedStation_ = 0;
+    unsigned playingStation_ = 0;
+    bool radioStarted_ = false;
+    AudioCodec::Frame radioFrames_[BlockSize];
+    size_t radioFramesRead_ = 0;
+    size_t radioFramesSent_ = 0;
+    int radioPeak_ = 0;
     bool redraw_ = false;
     const char* message_ = "";
 };

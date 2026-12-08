@@ -218,7 +218,7 @@ void update(bool wifiConnected, time_t gpsUtc)
 
 Reading reading()
 {
-    Reading result{"--:--", "--.--.----", "", source};
+    Reading result{"--:--", "--.--.----", "", source, 0};
     if (source == Source::Unsynced) {
         return result;
     }
@@ -227,6 +227,7 @@ Reading reading()
                        gpsSyncUtc + (esp_timer_get_time() - gpsSyncAt) / 1000000;
     struct tm local;
     if (localtime_r(&utc, &local)) {
+        result.second = local.tm_sec;
         strftime(result.time, sizeof(result.time), "%H:%M", &local);
         strftime(result.date, sizeof(result.date), "%d.%m.%Y", &local);
         strlcpy(result.zone, mode == Mode::Summer || local.tm_isdst > 0 ? "CEST" : "CET",

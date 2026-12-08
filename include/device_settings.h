@@ -9,16 +9,24 @@ class DeviceSettings {
 public:
     void begin();
     void open();
+    void setLightsSuspended(bool suspended);
+    void toggleLightPreview();
+    void toggleLightHold();
+    void stopLightPreview();
+    bool lightOverrideActive() const { return lightOverride_ != LightOverride::None; }
     bool handleKey(char key);
     bool handleTap(int x, int y);
     bool ntpSelected() const { return row_ == NtpServers; }
+    bool weatherSelected() const { return row_ == WeatherPlace; }
     void update();
     bool takeRedraw();
     void draw(Adafruit_GFX& display) const;
     void printStatus() const;
 
 private:
-    enum Row : uint8_t { DisplayLight, KeyboardLight, Vibrations, VibrationTest, TimeMode, NtpServers, RowCount };
+    enum class LightOverride : uint8_t { None, Timed, Held };
+    enum Row : uint8_t { DisplayLight, KeyboardLight, Vibrations, VibrationTest, TimeMode, NtpServers,
+                         WeatherPlace, RowCount };
     struct Values {
         uint8_t display;
         uint8_t keyboard;
@@ -36,6 +44,10 @@ private:
 
     Values values_{};
     Values saved_{};
+    uint8_t legacyWeatherPlace_ = 0;
+    bool lightsSuspended_ = false;
+    LightOverride lightOverride_ = LightOverride::None;
+    uint32_t lightPreviewStarted_ = 0;
     Row row_ = DisplayLight;
     const char* notice_ = "";
     Adafruit_DRV2605 motor_;

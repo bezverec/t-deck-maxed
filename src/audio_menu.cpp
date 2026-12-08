@@ -2,10 +2,12 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include <WiFi.h>
 #include <algorithm>
 #include <math.h>
 
 #include "audio_codec.h"
+#include "internet_radio.h"
 #include "keypad_layout.h"
 #include "ui_layout.h"
 
@@ -17,22 +19,44 @@ constexpr unsigned CaptureSeconds = 10;
 constexpr unsigned CaptureSamples = AudioCodec::SampleRate * CaptureSeconds;
 constexpr unsigned ToneSamples = AudioCodec::SampleRate * 350 / 1000;
 constexpr unsigned SettleSamples = AudioCodec::SampleRate * 80 / 1000;
-constexpr unsigned BlockSize = 256;
 constexpr uint32_t TransferTimeoutMs = 750;
 constexpr uint32_t DrainTimeMs = 150;  // Eight 256-frame DMA buffers at 16 kHz, plus a margin.
+constexpr uint32_t RadioStartTimeoutMs = 15000;
+constexpr uint32_t RadioDataTimeoutMs = 6000;
+constexpr size_t RadioPrebufferFrames = AudioCodec::SampleRate * 2 / 5;
 constexpr int VolumeStep = 10;
 constexpr Ui::Rect Output{12, 53, 108, 35};
 constexpr Ui::Rect Down{130, 53, 38, 35};
 constexpr Ui::Rect Up{190, 53, 38, 35};
-constexpr Ui::Rect Record{12, 98, 216, 35};
-constexpr Ui::Rect Play{12, 141, 216, 35};
-constexpr Ui::Rect Tone{12, 184, 216, 33};
-constexpr Ui::Rect Save{12, 225, 100, 34};
-constexpr Ui::Rect Browse{120, 225, 108, 34};
+constexpr Ui::Rect Record{12, 96, 216, 30};
+constexpr Ui::Rect Play{12, 132, 216, 30};
+constexpr Ui::Rect Tone{12, 168, 216, 30};
+constexpr Ui::Rect Save{12, 204, 100, 28};
+constexpr Ui::Rect Browse{120, 204, 108, 28};
+constexpr Ui::Rect Radio{12, 238, 216, 28};
+constexpr Ui::Rect RadioBack{12, 252, 60, 28};
 constexpr Ui::Rect Back{12, 249, 48, 29};
 constexpr Ui::Rect Newer{68, 249, 48, 29};
 constexpr Ui::Rect Older{124, 249, 48, 29};
 constexpr Ui::Rect Rescan{180, 249, 48, 29};
+
+struct Station {
+    const char* name;
+    const char* url;
+};
+
+constexpr Station Stations[] = {
+    {"Radiozurnal", "https://rozhlas.stream/radiozurnal.mp3"},
+    {"Dvojka", "https://rozhlas.stream/dvojka.mp3"},
+    {"Vltava", "https://rozhlas.stream/vltava.mp3"},
+    {"Jazz", "https://rozhlas.stream/jazz.mp3"},
+};
+constexpr unsigned StationCount = sizeof(Stations) / sizeof(Stations[0]);
+
+Ui::Rect stationRow(unsigned row)
+{
+    return {12, 113 + static_cast<int>(row) * 34, 216, 29};
+}
 
 Ui::Rect recordingRow(unsigned row)
 {
@@ -73,7 +97,7 @@ void AudioMenu::begin()
 
 void AudioMenu::open()
 {
-    browsing_ = false;
+    view_ = View::Controls;
 }
 
 void AudioMenu::close()
@@ -186,8 +210,12 @@ bool AudioMenu::startPlayback(State requested, const int16_t* samples, unsigned 
 
 void AudioMenu::finish(const char* message)
 {
-    const bool stopped = AudioCodec::stop();
-    if (state_ == State::Recording) {
+    const bool stopped = state_ == State::RadioConnecting || AudioCodec::stop();
+    if (radioActive()) {
+        InternetRadio::stop();
+        Serial.printf("Radio | %s | I2S frames: %u | PCM peak: %d\n",
+                      Stations[playingStation_].name, played_, radioPeak_);
+    } else if (state_ == State::Recording) {
         Serial.printf("Audio | Captured %u samples | PCM span: %d\n", recorded_, maximum_ - minimum_);
         savePending_ = recorded_ && CardRecordings::mounted();
     } else {
@@ -253,7 +281,7 @@ void AudioMenu::openLibrary(bool remount)
         return;
     }
     updateStorage();
-    browsing_ = true;
+    view_ = View::Library;
     CardRecordings::mount(remount);
     loadPage(CardRecordings::AfterLast, false);
     CardRecordings::printStatus();
@@ -313,6 +341,128 @@ void AudioMenu::playCardRecording()
     CardRecordings::fileName(id, name);
     Serial.printf("Audio | Loaded %s | %u samples\n", name, static_cast<unsigned>(count));
     startPlayback(State::Playing, cardRecording_, count);
+}
+
+bool AudioMenu::radioActive() const
+{
+    return state_ == State::RadioConnecting || state_ == State::RadioPlaying;
+}
+
+void AudioMenu::openRadio()
+{
+    if (state_ == State::Idle) {
+        view_ = View::Radio;
+        message_ = WiFi.status() == WL_CONNECTED ? "" : "Connect to Wi-Fi to play.";
+        redraw_ = true;
+    }
+}
+
+void AudioMenu::playRadio(unsigned station)
+{
+    selectedStation_ = station;
+    if (radioActive()) {
+        finish("Radio stopped.");
+        if (station == playingStation_) {
+            return;
+        }
+    }
+    redraw_ = true;
+    if (WiFi.status() != WL_CONNECTED) {
+        message_ = "Connect to Wi-Fi to play.";
+        Serial.println("Radio | Wi-Fi disconnected");
+        return;
+    }
+    playingStation_ = station;
+    radioFramesRead_ = radioFramesSent_ = played_ = 0;
+    radioPeak_ = 0;
+    radioStarted_ = false;
+    lastTransfer_ = millis();
+    state_ = State::RadioConnecting;
+    message_ = "Connecting...";
+    Serial.printf("Radio | Connecting to %s\n", Stations[station].name);
+}
+
+void AudioMenu::updateRadio()
+{
+    if (!radioStarted_) {
+        // A cancelled HTTPS read can still be unwinding after changing stations.
+        if (millis() - lastTransfer_ >= RadioStartTimeoutMs) {
+            finish("Radio connection timed out.");
+        } else if (InternetRadio::result() != InternetRadio::Result::Running) {
+            radioStarted_ = InternetRadio::start(Stations[playingStation_].url);
+            if (!radioStarted_) {
+                finish("Could not start radio.");
+            }
+        }
+        return;
+    }
+    switch (InternetRadio::result()) {
+    case InternetRadio::Result::Running: break;
+    case InternetRadio::Result::ConnectionError:
+        finish(WiFi.status() == WL_CONNECTED ? "Station connection failed." : "Wi-Fi disconnected.");
+        return;
+    case InternetRadio::Result::DecodeError:
+        finish("Could not decode the station.");
+        return;
+    default:
+        finish(WiFi.status() == WL_CONNECTED ? "Station stream interrupted." : "Wi-Fi disconnected.");
+        return;
+    }
+    if (state_ == State::RadioConnecting) {
+        if (InternetRadio::buffered() < RadioPrebufferFrames) {
+            if (millis() - lastTransfer_ >= RadioStartTimeoutMs) {
+                finish("Radio connection timed out.");
+            }
+            return;
+        }
+        if (!AudioCodec::start(AudioCodec::Direction::Playback, !headphones_)) {
+            codecDetected_ = AudioCodec::detected();
+            finish("Audio output setup failed.");
+            return;
+        }
+        codecDetected_ = true;
+        state_ = State::RadioPlaying;
+        lastTransfer_ = millis();
+        message_ = "Playing live";
+        redraw_ = true;
+        Serial.printf("Radio | Playing %s\n", Stations[playingStation_].name);
+    }
+
+    AudioCodec::Frame frames[BlockSize];
+    for (unsigned batch = 0; batch < 4; ++batch) {
+        if (radioFramesSent_ == radioFramesRead_) {
+            radioFramesSent_ = 0;
+            radioFramesRead_ = InternetRadio::read(radioFrames_, BlockSize);
+            if (!radioFramesRead_) {
+                if (millis() - lastTransfer_ >= RadioDataTimeoutMs) {
+                    finish("Station stream interrupted.");
+                }
+                return;
+            }
+        }
+        const size_t count = radioFramesRead_ - radioFramesSent_;
+        for (size_t i = 0; i < count; ++i) {
+            const auto& sample = radioFrames_[radioFramesSent_ + i];
+            frames[i] = {static_cast<int16_t>(sample.left * volume_ / 100),
+                         static_cast<int16_t>(sample.right * volume_ / 100)};
+        }
+        const int sent = AudioCodec::write(frames, count);
+        if (sent < 0 || (!sent && millis() - lastTransfer_ >= TransferTimeoutMs)) {
+            finish("Audio output interrupted.");
+            return;
+        }
+        for (int i = 0; i < sent; ++i) {
+            radioPeak_ = std::max({radioPeak_, abs(frames[i].left), abs(frames[i].right)});
+        }
+        if (sent) {
+            played_ += sent;
+            radioFramesSent_ += sent;
+            lastTransfer_ = millis();
+        }
+        if (static_cast<size_t>(sent) < count) {
+            return;
+        }
+    }
 }
 
 void AudioMenu::updateCapture()
@@ -389,17 +539,55 @@ void AudioMenu::update()
         updateCapture();
     } else if (state_ == State::Tone || state_ == State::Playing) {
         updatePlayback();
+    } else if (radioActive()) {
+        updateRadio();
+    }
+}
+
+void AudioMenu::handleRadioKey(char key)
+{
+    switch (key) {
+    case 'm':
+    case Keypad::Delete:
+        if (radioActive()) {
+            finish("Radio stopped.");
+        } else {
+            view_ = View::Controls;
+            message_ = "";
+            redraw_ = true;
+        }
+        break;
+    case 'w':
+        if (selectedStation_ > 0) {
+            --selectedStation_;
+            redraw_ = true;
+        }
+        break;
+    case 's':
+        if (selectedStation_ + 1 < StationCount) {
+            ++selectedStation_;
+            redraw_ = true;
+        }
+        break;
+    case 'a': adjustVolume(-VolumeStep); break;
+    case 'd': adjustVolume(VolumeStep); break;
+    case 'o': toggleOutput(); break;
+    case Keypad::Enter: playRadio(selectedStation_); break;
     }
 }
 
 void AudioMenu::handleKey(char key)
 {
-    if (browsing_) {
+    if (view_ == View::Radio) {
+        handleRadioKey(key);
+        return;
+    }
+    if (view_ == View::Library) {
         switch (key) {
         case 'l':
         case Keypad::Delete:
             if (state_ == State::Idle) {
-                browsing_ = false;
+                view_ = View::Controls;
                 message_ = "";
                 redraw_ = true;
             } else {
@@ -425,13 +613,14 @@ void AudioMenu::handleKey(char key)
     case 'e': startPlayback(State::Tone, nullptr, ToneSamples); break;
     case 's': saveRecording(true); break;
     case 'l': openLibrary(); break;
+    case 'm': openRadio(); break;
     case Keypad::Delete: close(); break;
     }
 }
 
 void AudioMenu::handleTap(int x, int y)
 {
-    if (browsing_) {
+    if (view_ == View::Library) {
         if (Back.contains(x, y)) {
             handleKey(Keypad::Delete);
         } else if (state_ == State::Idle && Newer.contains(x, y) && page_.newer) {
@@ -457,6 +646,20 @@ void AudioMenu::handleTap(int x, int y)
         handleKey('a');
     } else if (Up.contains(x, y)) {
         handleKey('d');
+    } else if (view_ == View::Radio) {
+        if (RadioBack.contains(x, y)) {
+            close();
+            view_ = View::Controls;
+            message_ = "";
+            redraw_ = true;
+        } else {
+            for (unsigned i = 0; i < StationCount; ++i) {
+                if (stationRow(i).contains(x, y)) {
+                    playRadio(i);
+                    break;
+                }
+            }
+        }
     } else if (Record.contains(x, y)) {
         handleKey('r');
     } else if (Play.contains(x, y)) {
@@ -467,6 +670,8 @@ void AudioMenu::handleTap(int x, int y)
         handleKey('s');
     } else if (Browse.contains(x, y)) {
         handleKey('l');
+    } else if (Radio.contains(x, y)) {
+        handleKey('m');
     }
 }
 
@@ -502,9 +707,32 @@ void AudioMenu::drawLibrary(Adafruit_GFX& display) const
     display.print("W/S Move  Enter Play  Del Back");
 }
 
+void AudioMenu::drawRadio(Adafruit_GFX& display) const
+{
+    display.setCursor(12, 98);
+    display.print("Internet radio");
+    for (unsigned i = 0; i < StationCount; ++i) {
+        const auto row = stationRow(i);
+        const bool active = radioActive() && i == playingStation_;
+        display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
+        if (i == selectedStation_) {
+            display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
+        }
+        display.setCursor(row.x + 12, row.y + 11);
+        display.print(Stations[i].name);
+        display.setCursor(row.x + 179, row.y + 11);
+        display.print(active ? "Stop" : "Play");
+    }
+    Ui::button(display, RadioBack, "Back");
+    display.setCursor(12, 287);
+    display.print(message_);
+    display.setCursor(12, 305);
+    display.print("W/S Move   Enter Play   Del Back");
+}
+
 void AudioMenu::draw(Adafruit_GFX& display) const
 {
-    if (browsing_) {
+    if (view_ == View::Library) {
         drawLibrary(display);
         return;
     }
@@ -514,20 +742,26 @@ void AudioMenu::draw(Adafruit_GFX& display) const
     Ui::button(display, Up, "+");
     display.setCursor(165, 66);
     display.printf("%u%%", static_cast<unsigned>(volume_));
+    if (view_ == View::Radio) {
+        drawRadio(display);
+        return;
+    }
+
     Ui::button(display, Record, state_ == State::Recording ? "Stop recording" : "Record (10 s max)");
     Ui::button(display, Play, state_ == State::Playing ? "Stop playback" : "Play recording");
     Ui::button(display, Tone, state_ == State::Tone ? "Stop test tone" : "Test tone");
     Ui::button(display, Save, savedId_ ? "Saved to SD" : "Save to SD");
     Ui::button(display, Browse, "Card recordings");
+    Ui::button(display, Radio, "Internet radio");
 
-    display.setCursor(12, 266);
+    display.setCursor(12, 272);
     if (*message_) {
         display.print(message_);
     } else if (!codecDetected_) {
         display.print("ES8311 unavailable.");
     }
     if (recorded_ && state_ != State::Recording) {
-        display.setCursor(12, 279);
+        display.setCursor(12, 283);
         if (savedId_) {
             CardRecordings::Name name;
             CardRecordings::fileName(savedId_, name);
@@ -536,10 +770,10 @@ void AudioMenu::draw(Adafruit_GFX& display) const
             display.printf("Clip in RAM: %.1f s", static_cast<double>(recorded_) / AudioCodec::SampleRate);
         }
     }
-    display.setCursor(12, 291);
-    display.print("O Output  A/D Volume  R Rec  P Play");
+    display.setCursor(12, 294);
+    display.print("A/D Volume  O Output  R Rec  P Play");
     display.setCursor(12, 305);
-    display.print("E Tone  S Save  L Card  Del Stop");
+    display.print("E Tone  S Save  L Card  M Radio");
 }
 
 void AudioMenu::printStatus() const
@@ -547,6 +781,10 @@ void AudioMenu::printStatus() const
     Serial.printf("Audio | ES8311 %s | %s %u%% | Clip: %u samples\n",
                   codecDetected_ ? "detected" : "unavailable",
                   headphones_ ? "Headphones" : "Speaker", static_cast<unsigned>(volume_), recorded_);
+    if (view_ == View::Radio && (radioActive() || played_)) {
+        Serial.printf("Radio | %s | %s | I2S frames: %u | PCM peak: %d\n",
+                      Stations[playingStation_].name, message_, played_, radioPeak_);
+    }
 }
 
 bool AudioMenu::takeRedraw()

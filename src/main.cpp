@@ -4,6 +4,11 @@
 #include <RadioLib.h>
 #include <SPI.h>
 #include <Wire.h>
+#include <driver/gpio.h>
+#include <esp_sleep.h>
+#include <esp_timer.h>
+#include <soc/usb_serial_jtag_reg.h>
+#include <soc/usb_serial_jtag_struct.h>
 
 #include "audio_menu.h"
 #include "board_io.h"
@@ -16,6 +21,8 @@
 #include "power_status.h"
 #include "touch_buttons.h"
 #include "ui_layout.h"
+#include "weather.h"
+#include "weather_menu.h"
 #include "wifi_menu.h"
 
 namespace {
@@ -28,29 +35,37 @@ Module radioModule(Board::RadioCs, Board::RadioIrq, Board::RadioReset, Board::Ra
                    SPI);
 SX1262 radio(&radioModule);
 bool keypadReady = false;
+bool keypadWakeReady = false;
 bool modemRailEnabled = false;
 uint64_t heldShiftKeys = 0;
+bool spaceHeld = false;
 WifiMenu wifi;
 DeviceSettings settings;
 NtpMenu ntpMenu;
+WeatherMenu weatherMenu;
 AudioMenu audio;
-enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, Audio };
+enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, Audio, Locked };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 Screen screen = Screen::Home;
 int selectedApp = 0;
 bool fullRedraw = true;
 bool redraw = true;
 bool headerRedraw = true;
-bool homeClockRedraw = false;
+bool clockRedraw = false;
 uint8_t partialRefreshes = 0;
 uint32_t lastDraw = 0;
 WifiMenu::Page displayedPage = WifiMenu::Page::Scanning;
 
 constexpr int HeaderHeight = 40;
-constexpr int HomeClockTop = 272;
-constexpr int HomeClockHeight = 28;
-constexpr char FirmwareVersion[] = "v00.06.00";
+constexpr int HomeClockTop = 264;
+constexpr int HomeClockHeight = 40;
+constexpr int HomeValueY = HomeClockTop + 3;
+constexpr int HomeValueTextSize = 3;
+constexpr int LockClockTop = 48;
+constexpr int LockClockHeight = 80;
+constexpr char FirmwareVersion[] = "v00.14.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
+constexpr Ui::Rect LockButton{70, 5, 58, 28};
 constexpr Ui::Rect RefreshButton{12, 246, 216, 34};
 constexpr Screen Apps[] = {Screen::Wifi, Screen::Settings, Screen::Diagnostics, Screen::Audio};
 constexpr int AppCount = sizeof(Apps) / sizeof(Apps[0]);
@@ -73,6 +88,20 @@ Gps::Reading displayedGps{Gps::State::Starting, 0, 0, 0};
 uint32_t lastGpsRefresh = 0;
 DeviceClock::Reading displayedClock{};
 uint32_t lastClockRead = 0;
+bool wifiSuspended = false;
+bool usbDetached = false;
+uint32_t usbPinConfig = 0;
+bool sleepFailed = false;
+esp_sleep_wakeup_cause_t pendingWakeCause = ESP_SLEEP_WAKEUP_UNDEFINED;
+struct LockSleepStatus {
+    uint32_t timerWakes = 0;
+    uint32_t keypadWakes = 0;
+    uint32_t rejected = 0;
+    int64_t sleptUs = 0;
+    esp_err_t error = ESP_OK;
+    bool wokeOnW = false;
+};
+LockSleepStatus lockSleep;
 
 struct AtReply {
     bool ok = false;
@@ -279,6 +308,9 @@ void drawSplash()
 
 const char* wifiLabel()
 {
+    if (wifiSuspended) {
+        return "WiFi asleep";
+    }
     switch (wifi.page()) {
     case WifiMenu::Page::Connected: return "WiFi online";
     case WifiMenu::Page::Connecting: return "WiFi joining";
@@ -335,6 +367,13 @@ void printStatusBar()
     }
     Serial.printf("Status bar | Battery: %s | Power: %s | %s | Charger: %s\n",
                   battery, chargeLabel(), wifiLabel(), charger);
+    if (screen == Screen::Home) {
+        const auto* weather = Weather::readingForSelectedPlace();
+        if (weather) {
+            Serial.printf("Home weather | %ld C | %s\n", lround(weather->temperatureTenths / 10.0),
+                          Weather::condition(weather->code).label);
+        }
+    }
 }
 
 const char* screenName(Screen page)
@@ -345,22 +384,114 @@ const char* screenName(Screen page)
     case Screen::Diagnostics: return "Diagnostics";
     case Screen::Settings: return "Settings";
     case Screen::Ntp: return "NTP servers";
+    case Screen::WeatherPlace: return "Weather place";
     case Screen::Audio: return "Audio";
+    case Screen::Locked: return "Locked";
     }
     return "";
 }
 
+void drawWeatherSun(int x, int y)
+{
+    display.drawCircle(x, y, 4, GxEPD_BLACK);
+    display.drawFastHLine(x - 9, y, 3, GxEPD_BLACK);
+    display.drawFastHLine(x + 7, y, 3, GxEPD_BLACK);
+    display.drawFastVLine(x, y - 9, 3, GxEPD_BLACK);
+    display.drawFastVLine(x, y + 7, 3, GxEPD_BLACK);
+    display.drawLine(x - 7, y - 7, x - 5, y - 5, GxEPD_BLACK);
+    display.drawLine(x + 5, y - 5, x + 7, y - 7, GxEPD_BLACK);
+    display.drawLine(x - 7, y + 7, x - 5, y + 5, GxEPD_BLACK);
+    display.drawLine(x + 5, y + 5, x + 7, y + 7, GxEPD_BLACK);
+}
+
+void drawWeatherCloud(int x, int y)
+{
+    display.fillCircle(x + 5, y + 11, 4, GxEPD_BLACK);
+    display.fillCircle(x + 11, y + 8, 6, GxEPD_BLACK);
+    display.fillCircle(x + 17, y + 11, 4, GxEPD_BLACK);
+    display.fillRoundRect(x + 1, y + 11, 21, 5, 2, GxEPD_BLACK);
+}
+
+void drawWeatherIcon(Weather::Icon icon, int x, int y)
+{
+    using Weather::Icon;
+    switch (icon) {
+    case Icon::Clear:
+        drawWeatherSun(x + 11, y + 11);
+        break;
+    case Icon::PartlyCloudy:
+        drawWeatherSun(x + 9, y + 9);
+        drawWeatherCloud(x + 4, y + 5);
+        break;
+    case Icon::Cloud:
+        drawWeatherCloud(x, y + 3);
+        break;
+    case Icon::Rain:
+        drawWeatherCloud(x, y);
+        for (int dropX = x + 6; dropX <= x + 18; dropX += 6) {
+            display.drawLine(dropX, y + 18, dropX - 2, y + 22, GxEPD_BLACK);
+        }
+        break;
+    case Icon::Snow:
+        drawWeatherCloud(x, y);
+        display.fillCircle(x + 5, y + 19, 1, GxEPD_BLACK);
+        display.fillCircle(x + 11, y + 22, 1, GxEPD_BLACK);
+        display.fillCircle(x + 17, y + 19, 1, GxEPD_BLACK);
+        break;
+    case Icon::Fog:
+        display.drawFastHLine(x + 3, y + 6, 18, GxEPD_BLACK);
+        display.drawFastHLine(x, y + 11, 18, GxEPD_BLACK);
+        display.drawFastHLine(x + 3, y + 16, 18, GxEPD_BLACK);
+        break;
+    case Icon::Thunder:
+        drawWeatherCloud(x, y);
+        display.drawLine(x + 13, y + 15, x + 8, y + 20, GxEPD_BLACK);
+        display.drawFastHLine(x + 8, y + 20, 6, GxEPD_BLACK);
+        display.drawLine(x + 13, y + 20, x + 9, y + 24, GxEPD_BLACK);
+        break;
+    case Icon::Unknown:
+        break;
+    }
+}
+
+void drawHomeWeather()
+{
+    const auto* weather = Weather::readingForSelectedPlace();
+    if (!weather) {
+        return;
+    }
+
+    char temperature[8];
+    snprintf(temperature, sizeof(temperature), "%ld", lround(weather->temperatureTenths / 10.0));
+    const int unitX = display.width() - 12 - 18;
+    const int temperatureWidth = 6 * HomeValueTextSize * static_cast<int>(strlen(temperature));
+    const int temperatureX = unitX - temperatureWidth;
+    drawWeatherIcon(Weather::condition(weather->code).icon, temperatureX - 28, HomeClockTop + 1);
+    display.setTextSize(HomeValueTextSize);
+    display.setCursor(temperatureX, HomeValueY);
+    display.print(temperature);
+    display.setTextSize(2);
+    display.drawCircle(unitX + 3, HomeValueY + 9, 2, GxEPD_BLACK);
+    display.setCursor(unitX + 6, HomeValueY + 6);
+    display.print("C");
+}
+
 void drawHeader()
 {
-    if (screen == Screen::Home) {
+    const int right = display.width() - 12;
+    if (screen == Screen::Home || screen == Screen::Locked) {
         display.setTextSize(2);
         drawLine(12, screenName(screen));
+        if (screen == Screen::Home && keypadReady) {
+            Ui::button(display, LockButton, "Lock");
+        }
     } else {
         display.drawRoundRect(HomeButton.x, HomeButton.y, HomeButton.width,
                               HomeButton.height, 3, GxEPD_BLACK);
         display.drawTriangle(15, 19, 23, 12, 31, 19, GxEPD_BLACK);
         display.drawRect(17, 19, 13, 9, GxEPD_BLACK);
-        const bool compact = screen == Screen::Diagnostics || screen == Screen::Ntp;
+        const bool compact = screen == Screen::Diagnostics || screen == Screen::Ntp ||
+                             screen == Screen::WeatherPlace;
         display.setTextSize(compact ? 1 : 2);
         display.setCursor(44, compact ? 16 : 12);
         display.print(screenName(screen));
@@ -370,7 +501,6 @@ void drawHeader()
     char powerText[24];
     batteryLabel(battery, sizeof(battery));
     snprintf(powerText, sizeof(powerText), "%s %s", battery, chargeLabel());
-    const int right = display.width() - 12;
     display.setCursor(right - 6 * strlen(displayedWifiLabel), 9);
     display.print(displayedWifiLabel);
     display.setCursor(right - 6 * strlen(powerText), 22);
@@ -419,20 +549,106 @@ void drawAppIcon(Screen app, int x, int y)
         break;
     case Screen::Home:
     case Screen::Ntp:
+    case Screen::WeatherPlace:
+    case Screen::Locked:
         break;
     }
 }
 
 void drawHomeClock()
 {
-    display.setTextSize(2);
-    drawLine(278, displayedClock.time);
+    display.setTextSize(HomeValueTextSize);
+    drawLine(HomeValueY, displayedClock.time);
     display.setTextSize(1);
-    display.setCursor(84, 279);
+    display.setCursor(12, HomeClockTop + 29);
     if (displayedClock.source == DeviceClock::Source::Unsynced) {
-        display.print("Waiting for time sync");
+        display.print("Waiting for sync");
     } else {
         display.printf("%s  %s", displayedClock.date, displayedClock.zone);
+    }
+    drawHomeWeather();
+    display.setTextSize(1);
+}
+
+void drawCenteredText(int y, int size, const char* text)
+{
+    display.setTextSize(size);
+    const int width = static_cast<int>(strlen(text)) * 6 * size;
+    display.setCursor((display.width() - width) / 2, y);
+    display.print(text);
+}
+
+void drawLockClock()
+{
+    drawCenteredText(55, 5, displayedClock.time);
+    char dateAndZone[20];
+    if (displayedClock.source == DeviceClock::Source::Unsynced) {
+        drawCenteredText(106, 1, "Waiting for time sync");
+    } else {
+        snprintf(dateAndZone, sizeof(dateAndZone), "%s %s", displayedClock.date, displayedClock.zone);
+        drawCenteredText(106, 2, dateAndZone);
+    }
+}
+
+void drawLockForecast(const Weather::Snapshot& snapshot)
+{
+    if (!snapshot.forecast.front().date) {
+        drawCenteredText(217, 1, "No saved forecast");
+        return;
+    }
+
+    display.drawFastHLine(22, 188, 196, GxEPD_BLACK);
+    display.setTextSize(1);
+    display.setCursor(22, 195);
+    display.print("Date");
+    display.setCursor(65, 195);
+    display.print("Forecast");
+    display.setCursor(158, 195);
+    display.print("Low/High C");
+    int y = 210;
+    for (const auto& day : snapshot.forecast) {
+        display.setCursor(22, y);
+        display.printf("%02u.%02u.", static_cast<unsigned>(day.date % 100),
+                       static_cast<unsigned>(day.date / 100 % 100));
+        display.setCursor(65, y);
+        display.print(Weather::condition(day.code).label);
+        char range[14];
+        snprintf(range, sizeof(range), "%ld/%ld",
+                 lround(day.lowTenths / 10.0), lround(day.highTenths / 10.0));
+        display.setCursor(218 - 6 * static_cast<int>(strlen(range)), y);
+        display.print(range);
+        y += 14;
+    }
+}
+
+void drawLockWeather()
+{
+    const auto& snapshot = Weather::snapshot();
+    const auto& weather = snapshot.current;
+    display.drawRoundRect(12, 132, 216, 137, 5, GxEPD_BLACK);
+    if (!weather.downloadedUtc) {
+        drawCenteredText(180, 2, "No saved weather");
+        drawCenteredText(209, 1, Weather::usesGps() ? "Requires Wi-Fi and a GPS fix" :
+                                                   "Connect to Wi-Fi to download");
+        return;
+    }
+
+    const char* place = Weather::snapshotPlaceName();
+    char placeLabel[34];
+    snprintf(placeLabel, sizeof(placeLabel), strlen(place) > 33 ? "%.30s..." : "%s", place);
+    drawCenteredText(141, 1, placeLabel);
+    char temperature[16];
+    snprintf(temperature, sizeof(temperature), "%.1f C", weather.temperatureTenths / 10.0);
+    drawCenteredText(154, 2, temperature);
+    drawCenteredText(175, 1, Weather::condition(weather.code).label);
+    drawLockForecast(snapshot);
+
+    const time_t downloaded = weather.downloadedUtc;
+    struct tm local{};
+    char timestamp[40];
+    if (localtime_r(&downloaded, &local) &&
+        strftime(timestamp, sizeof(timestamp), "Saved %d.%m.%Y %H:%M  Open-Meteo", &local)) {
+        drawCenteredText(254, 1, timestamp);
     }
 }
 
@@ -482,7 +698,8 @@ void drawDiagnostics()
 
 void renderIfNeeded()
 {
-    const bool drawClock = screen == Screen::Home && homeClockRedraw;
+    const bool locked = screen == Screen::Locked;
+    const bool drawClock = clockRedraw;
     if ((!redraw && !headerRedraw && !drawClock) || (!fullRedraw && millis() - lastDraw < 90)) {
         return;
     }
@@ -494,9 +711,11 @@ void renderIfNeeded()
         display.setFullWindow();
         partialRefreshes = 0;
     } else {
-        const int top = drawScreenHeader ? 0 : (drawScreenBody ? HeaderHeight : HomeClockTop);
+        const int clockTop = locked ? LockClockTop : HomeClockTop;
+        const int clockHeight = locked ? LockClockHeight : HomeClockHeight;
+        const int top = drawScreenHeader ? 0 : (drawScreenBody ? HeaderHeight : clockTop);
         const int bottom = drawScreenBody ? display.height() :
-                           drawClock ? HomeClockTop + HomeClockHeight : HeaderHeight;
+                           drawClock ? clockTop + clockHeight : HeaderHeight;
         display.setPartialWindow(0, top, display.width(), bottom - top);
         ++partialRefreshes;
     }
@@ -513,10 +732,21 @@ void renderIfNeeded()
             case Screen::Diagnostics: drawDiagnostics(); break;
             case Screen::Settings: settings.draw(display); break;
             case Screen::Ntp: ntpMenu.draw(display); break;
+            case Screen::WeatherPlace: weatherMenu.draw(display); break;
             case Screen::Audio: audio.draw(display); break;
+            case Screen::Locked:
+                drawLockClock();
+                drawLockWeather();
+                drawCenteredText(276, 2, "W Unlock");
+                drawCenteredText(302, 1, "Space Lights   Space+L Hold");
+                break;
             }
         } else if (drawClock) {
-            drawHomeClock();
+            if (locked) {
+                drawLockClock();
+            } else {
+                drawHomeClock();
+            }
         }
     } while (display.nextPage());
     display.powerOff();
@@ -528,7 +758,7 @@ void renderIfNeeded()
     fullRedraw = false;
     redraw = false;
     headerRedraw = false;
-    homeClockRedraw = false;
+    clockRedraw = false;
 }
 
 void updateClockDisplay(bool force = false)
@@ -539,10 +769,10 @@ void updateClockDisplay(bool force = false)
     lastClockRead = millis();
     const auto clock = DeviceClock::reading();
     const bool sourceChanged = clock.source != displayedClock.source;
-    if (screen == Screen::Home) {
-        homeClockRedraw |= sourceChanged || strcmp(clock.time, displayedClock.time) != 0 ||
-                           strcmp(clock.date, displayedClock.date) != 0 ||
-                           strcmp(clock.zone, displayedClock.zone) != 0;
+    if (screen == Screen::Home || screen == Screen::Locked) {
+        clockRedraw |= sourceChanged || strcmp(clock.time, displayedClock.time) != 0 ||
+                       strcmp(clock.date, displayedClock.date) != 0 ||
+                       strcmp(clock.zone, displayedClock.zone) != 0;
     } else if (screen == Screen::Diagnostics) {
         redraw |= sourceChanged;
     }
@@ -577,6 +807,83 @@ void refreshDiagnostics()
     }
 }
 
+void restoreUsbSerial()
+{
+    if (usbDetached) {
+        USB_SERIAL_JTAG.conf0.val = usbPinConfig;
+        usbDetached = false;
+    }
+}
+
+void printLockSleepStatus()
+{
+    Serial.printf("Lock sleep | Timer: %lu | Keypad: %lu | Slept: %llu ms | W wake: %s | Error: %s\n",
+                  static_cast<unsigned long>(lockSleep.timerWakes),
+                  static_cast<unsigned long>(lockSleep.keypadWakes),
+                  static_cast<unsigned long long>(lockSleep.sleptUs / 1000),
+                  lockSleep.wokeOnW ? "yes" : "no", esp_err_to_name(lockSleep.error));
+    const int interrupt = keypadReady ? keypad.readRegister(TCA8418_REG_INT_STAT) : 0;
+    Serial.printf("Keypad wake | Armed: %s | INT: %s (status 0x%02x) | Sleep rejected: %lu\n",
+                  keypadWakeReady ? "yes" : "no",
+                  digitalRead(Board::KeypadInterrupt) == HIGH ? "high" : "low", interrupt,
+                  static_cast<unsigned long>(lockSleep.rejected));
+}
+
+void sleepWhileLocked()
+{
+    if (screen != Screen::Locked || !keypadWakeReady || sleepFailed ||
+        redraw || headerRedraw || clockRedraw || Weather::downloading()) {
+        return;
+    }
+    if (!wifiSuspended) {
+        if (!wifi.suspendForSleep()) {
+            sleepFailed = true;
+            lockSleep.error = ESP_FAIL;
+            return;
+        }
+        wifiSuspended = true;
+        DeviceClock::update(false, 0);
+        updateStatusBar();
+        Weather::printStatus("Lock offline");
+        return;  // Render the disconnected Wi-Fi status before sleeping.
+    }
+    if (settings.lightOverrideActive() || digitalRead(Board::KeypadInterrupt) == LOW) {
+        return;
+    }
+
+    const uint64_t untilClockUpdate = (60 - displayedClock.second) * 1000000ULL;
+    esp_err_t result = esp_sleep_enable_timer_wakeup(untilClockUpdate);
+    if (result == ESP_OK) {
+        if (!usbDetached) {
+            // The USB Serial/JTAG clocks stop while asleep. Signal a clean
+            // disconnect so the host can enumerate again after unlocking.
+            usbPinConfig = USB_SERIAL_JTAG.conf0.val;
+            USB_SERIAL_JTAG.conf0.val =
+                (usbPinConfig | USB_SERIAL_JTAG_PAD_PULL_OVERRIDE) & ~USB_SERIAL_JTAG_DP_PULLUP;
+            usbDetached = true;
+        }
+        const int64_t started = esp_timer_get_time();
+        result = esp_light_sleep_start();
+        if (result == ESP_OK) {
+            lockSleep.sleptUs += esp_timer_get_time() - started;
+            pendingWakeCause = esp_sleep_get_wakeup_cause();
+            lockSleep.timerWakes += pendingWakeCause == ESP_SLEEP_WAKEUP_TIMER;
+            lockSleep.keypadWakes += pendingWakeCause == ESP_SLEEP_WAKEUP_GPIO;
+            return;
+        }
+    }
+    if (result == ESP_ERR_SLEEP_REJECT) {
+        ++lockSleep.rejected;
+    } else {
+        lockSleep.error = result;
+        sleepFailed = true;
+        restoreUsbSerial();
+        wifiSuspended = false;
+        wifi.resumeAfterSleep();
+        updateStatusBar();
+    }
+}
+
 void showScreen(Screen next, InputSource source)
 {
     if (next == screen || (screen == Screen::Settings && !settings.handleKey(Keypad::Delete))) {
@@ -585,33 +892,87 @@ void showScreen(Screen next, InputSource source)
     if (screen == Screen::Audio) {
         audio.close();
     }
+    if (screen == Screen::Wifi) {
+        wifi.hidePassword();
+    }
+    if (screen == Screen::WeatherPlace) {
+        weatherMenu.close();
+    }
     if (next == Screen::Settings) {
         settings.open();
     } else if (next == Screen::Ntp) {
         ntpMenu.open();
+    } else if (next == Screen::WeatherPlace) {
+        weatherMenu.open();
     } else if (next == Screen::Audio) {
         audio.open();
     } else if (next == Screen::Diagnostics) {
         displayedGps = Gps::reading();
         lastGpsRefresh = millis();
     }
+    if (screen == Screen::Locked || next == Screen::Locked) {
+        settings.stopLightPreview();
+        settings.setLightsSuspended(next == Screen::Locked);
+    }
+    if (next == Screen::Locked) {
+        lockSleep = {};
+        sleepFailed = false;
+    } else if (screen == Screen::Locked) {
+        restoreUsbSerial();
+        if (wifiSuspended) {
+            wifiSuspended = false;
+            wifi.resumeAfterSleep();
+            updateStatusBar();
+        }
+    }
     screen = next;
+    clockRedraw = false;
     updateClockDisplay(true);
     fullRedraw = redraw = true;
     const char* sources[] = {"keyboard", "touch", "bezel", "USB"};
     Serial.printf("UI | %s via %s\n", screenName(screen), sources[static_cast<int>(source)]);
 }
 
+bool editingText()
+{
+    return (screen == Screen::Wifi && wifi.page() == WifiMenu::Page::Password) ||
+           (screen == Screen::Ntp && ntpMenu.editing()) ||
+           (screen == Screen::WeatherPlace && weatherMenu.editing());
+}
+
 void handleKey(Keypad::Key key, InputSource source)
 {
     const char ch = key.normal;
-    if (ch == 'h' && !(screen == Screen::Wifi && wifi.page() == WifiMenu::Page::Password) &&
-        !(screen == Screen::Ntp && ntpMenu.editing())) {
+    if (!editingText()) {
+        if (ch == 'l' && source == InputSource::Keyboard && spaceHeld) {
+            settings.toggleLightHold();
+            return;
+        }
+        if (ch == ' ') {
+            settings.toggleLightPreview();
+            return;
+        }
+    }
+    if (screen == Screen::Locked) {
+        if (ch == 'w') {
+            lockSleep.wokeOnW = source == InputSource::Keyboard &&
+                                 pendingWakeCause == ESP_SLEEP_WAKEUP_GPIO;
+            showScreen(Screen::Home, source);
+        }
+        return;
+    }
+    if (ch == 'h' && !editingText()) {
         showScreen(Screen::Home, source);
         return;
     }
     if (screen == Screen::Ntp) {
         if (ntpMenu.handleKey(key, heldShiftKeys != 0)) {
+            showScreen(Screen::Settings, source);
+        }
+        return;
+    }
+    if (screen == Screen::WeatherPlace) {
+        if (weatherMenu.handleKey(key, heldShiftKeys != 0, wifi.page() == WifiMenu::Page::Connected)) {
             showScreen(Screen::Settings, source);
         }
         return;
@@ -635,6 +996,8 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::Diagnostics, source);
         } else if (ch == 'u') {
             showScreen(Screen::Audio, source);
+        } else if (ch == 'l' && keypadReady) {
+            showScreen(Screen::Locked, source);
         }
         return;
     }
@@ -643,6 +1006,8 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::Home, source);
         } else if (ch == Keypad::Enter && settings.ntpSelected()) {
             showScreen(Screen::Ntp, source);
+        } else if (ch == Keypad::Enter && settings.weatherSelected()) {
+            showScreen(Screen::WeatherPlace, source);
         } else {
             settings.handleKey(ch);
         }
@@ -670,6 +1035,9 @@ void handleKey(Keypad::Key key, InputSource source)
 void handleTouch()
 {
     const TouchInput::Events touch = TouchInput::read();
+    if (screen == Screen::Locked) {
+        return;
+    }
     if (touch.buttons) {
         for (int id = 0; id < BezelButtonCount; ++id) {
             if (touch.buttons & (1U << id)) {
@@ -688,6 +1056,10 @@ void handleTouch()
     }
     switch (screen) {
     case Screen::Home:
+        if (keypadReady && LockButton.contains(touch.x, touch.y)) {
+            showScreen(Screen::Locked, InputSource::Touch);
+            break;
+        }
         for (int i = 0; i < AppCount; ++i) {
             if (appCard(i).contains(touch.x, touch.y)) {
                 selectedApp = i;
@@ -699,11 +1071,17 @@ void handleTouch()
     case Screen::Wifi: wifi.handleTap(touch.x, touch.y); break;
     case Screen::Settings:
         if (settings.handleTap(touch.x, touch.y)) {
-            showScreen(Screen::Ntp, InputSource::Touch);
+            showScreen(settings.weatherSelected() ? Screen::WeatherPlace : Screen::Ntp,
+                       InputSource::Touch);
         }
         break;
     case Screen::Ntp:
         if (ntpMenu.handleTap(touch.x, touch.y)) {
+            showScreen(Screen::Settings, InputSource::Touch);
+        }
+        break;
+    case Screen::WeatherPlace:
+        if (weatherMenu.handleTap(touch.x, touch.y, wifi.page() == WifiMenu::Page::Connected)) {
             showScreen(Screen::Settings, InputSource::Touch);
         }
         break;
@@ -713,30 +1091,61 @@ void handleTouch()
             refreshDiagnostics();
         }
         break;
+    case Screen::Locked: break;
     }
 }
 
 void pollInputs()
 {
     if (keypadReady) {
+        const bool wasLocked = screen == Screen::Locked;
         // The controller has a ten-event FIFO. Bit 7 is set on key-down.
         for (uint8_t pending = min(keypad.available(), uint8_t{10}); pending > 0; --pending) {
             const uint8_t event = keypad.getEvent();
             const uint8_t index = event & 0x7F;
             const Keypad::Key key = Keypad::decode(index);
+            if (key.normal == ' ') {
+                spaceHeld = (event & 0x80) != 0;
+            }
             if (key.normal == Keypad::Shift) {
                 const uint64_t bit = uint64_t{1} << index;
                 heldShiftKeys = (event & 0x80) ? heldShiftKeys | bit : heldShiftKeys & ~bit;
-            } else if ((event & 0x80) && key.normal != 0) {
+            } else if ((event & 0x80) && key.normal != 0 &&
+                       (!wasLocked || screen == Screen::Locked)) {
                 handleKey(key, InputSource::Keyboard);
             }
         }
+        if (keypadWakeReady && digitalRead(Board::KeypadInterrupt) == LOW) {
+            // The interrupt remains asserted if new events entered the FIFO.
+            keypad.writeRegister(TCA8418_REG_INT_STAT, TCA8418_REG_STAT_K_INT);
+        }
     }
+    pendingWakeCause = ESP_SLEEP_WAKEUP_UNDEFINED;
     while (Serial.available()) {
         const int ch = tolower(Serial.read());
-        if (screen == Screen::Ntp && ntpMenu.editing()) {
+        if ((screen == Screen::Ntp && ntpMenu.editing()) ||
+            (screen == Screen::WeatherPlace && weatherMenu.editing())) {
             if (ch > 0) {
                 handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
+            }
+        } else if (ch == 't') {
+            DeviceClock::printStatus();
+        } else if (ch == 'p') {
+            settings.printStatus();
+        } else if (ch == 'z') {
+            printLockSleepStatus();
+        } else if (ch == 'o') {
+            if (screen == Screen::Audio) {
+                audio.handleKey(ch);
+            } else {
+                Weather::printStatus();
+                Weather::printSource();
+            }
+        } else if (ch == ' ' && !editingText()) {
+            handleKey({' ', 0, 0}, InputSource::Usb);
+        } else if (screen == Screen::Locked) {
+            if (ch == 'w') {
+                handleKey({'w', 0, 0}, InputSource::Usb);
             }
         } else if (ch == 'r') {
             if (wifi.page() == WifiMenu::Page::Networks) {
@@ -747,24 +1156,21 @@ void pollInputs()
             wifi.printStatus();
         } else if (ch == 'n') {
             Gps::printStatus();
-        } else if (ch == 't') {
-            DeviceClock::printStatus();
         } else if (ch == 'x') {
             audio.printStatus();
         } else if (ch == 'y') {
             CardRecordings::printStatus();
         } else if (screen == Screen::Audio &&
-                   (ch == 'e' || ch == 'a' || ch == 'd' || ch == 'l' || ch == 'o' ||
+                   (ch == 'e' || ch == 'a' || ch == 'd' || ch == 'l' || ch == 'm' ||
                     ch == 's' || ch == 'w' || ch == '\n' || ch == '\b' || ch == 127)) {
             audio.handleKey(ch == 127 ? Keypad::Delete : static_cast<char>(ch));
         } else if (ch == 'b') {
             updateStatusBar(true);
             printStatusBar();
-        } else if (ch == 'p') {
-            settings.printStatus();
-        } else if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Ntp) {
+        } else if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Ntp ||
+                   screen == Screen::WeatherPlace) {
             if (ch == 'h' || ch == 'g' || ch == 'd' || ch == 'u' || ch == 'w' || ch == 's' ||
-                ch == 'a' || ch == '\n' || ch == '\b' || ch == 127) {
+                ch == 'a' || ch == 'l' || ch == '\n' || ch == '\b' || ch == 127) {
                 handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
             }
         } else if (ch == 'h' || ch == 'g' || ch == 'd') {
@@ -789,8 +1195,22 @@ void setup()
                   keypad.matrix(Board::KeypadRows, Board::KeypadColumns);
     if (keypadReady) {
         keypad.flush();
+        pinMode(Board::KeypadInterrupt, INPUT_PULLUP);
+        const int config = BoardIO::readRegister(Board::KeypadAddress, TCA8418_REG_CFG);
+        // Retain CPU power with this Arduino/PSRAM build. Light sleep still gates its clocks.
+        keypadWakeReady = config >= 0 &&
+                          BoardIO::writeRegister(Board::KeypadAddress, TCA8418_REG_CFG,
+                                                 config | TCA8418_REG_CFG_KE_IEN) &&
+                          gpio_wakeup_enable(static_cast<gpio_num_t>(Board::KeypadInterrupt),
+                                             GPIO_INTR_LOW_LEVEL) == ESP_OK &&
+                          esp_sleep_pd_config(ESP_PD_DOMAIN_CPU, ESP_PD_OPTION_ON) == ESP_OK &&
+                          esp_sleep_enable_gpio_wakeup() == ESP_OK;
+        if (!keypadWakeReady) {
+            Serial.println("Lock sleep: keypad wake unavailable.");
+        }
     }
 
+    Weather::begin();
     settings.begin();
     DeviceClock::begin();
     audio.begin();
@@ -822,11 +1242,22 @@ void loop()
 {
     Gps::update();
     audio.update();
-    wifi.update();
-    DeviceClock::update(wifi.page() == WifiMenu::Page::Connected, Gps::utcNow());
+    if (!wifiSuspended) {
+        wifi.update();
+    }
+    DeviceClock::update(!wifiSuspended && wifi.page() == WifiMenu::Page::Connected, Gps::utcNow());
     settings.update();
     pollInputs();
     handleTouch();
+    weatherMenu.update();
+    const bool weatherChanged = Weather::update(screen != Screen::Locked && wifi.page() == WifiMenu::Page::Connected);
+    if (weatherChanged) {
+        if (screen == Screen::Home) {
+            clockRedraw = true;
+        } else if (screen == Screen::Locked) {
+            redraw = true;
+        }
+    }
     audio.updateStorage();
     if (wifi.takeRedraw() && screen == Screen::Wifi) {
         fullRedraw |= displayedPage != wifi.page();
@@ -838,6 +1269,9 @@ void loop()
     if (ntpMenu.takeRedraw() && screen == Screen::Ntp) {
         redraw = true;
     }
+    if (weatherMenu.takeRedraw() && screen == Screen::WeatherPlace) {
+        redraw = true;
+    }
     if (audio.takeRedraw() && screen == Screen::Audio) {
         redraw = true;
     }
@@ -847,5 +1281,6 @@ void loop()
     updateClockDisplay();
     updateStatusBar();
     renderIfNeeded();
+    sleepWhileLocked();
     delay(10);
 }

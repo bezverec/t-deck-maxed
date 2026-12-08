@@ -16,11 +16,27 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 Tap **Wi-Fi**, **Settings**, **Diagnostics**, or **Audio** to open it. With the keyboard, use **W** and **S** to move the selection and **Enter** to open it. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field.
 
+Tap **Lock** on Home or press **L** to lock the device. The e-paper shows the local clock, date, cached weather, and status bar. In normal use both lights turn off, and the ESP32-S3 enters light sleep between clock updates and key events. Press **W** to unlock and return Home. Touch and bezel buttons have no effect while locked.
+
+Press **Space** to light the screen and keyboard for ten seconds. Press it again to end the preview early. Hold **Space** and press **L** to keep both lights on until you repeat the shortcut or turn off the device. These shortcuts work while locked and use temporary brightness when a saved light level is zero. The processor stays awake while the shortcut is keeping the lights on. Space and L retain their normal text-entry behavior in the Wi-Fi and NTP editors.
+
+Wi-Fi pauses during light sleep. After unlocking, a previously connected device tries its saved network again. USB serial `l` can start the lock, and the USB port disconnects while the processor sleeps. Reopen the serial monitor after pressing **W**. Send `z` to see the last lock session's timer wakes, keypad wakes, and sleep duration. `W wake: yes` confirms that the W press was processed after a GPIO wake.
+
+## Weather
+
+Home shows the time on the left and the last saved temperature for the selected place on the right, rounded to the nearest degree Celsius, with a small conditions icon. The date appears below the time.
+
+The lock screen shows the last saved location, temperature in Celsius, weather conditions, and download time. It also shows the conditions and daily low and high for the next three calendar days at that location. The forecast rows keep their downloaded dates while offline.
+
+Open **Settings → Weather place → Search city** while connected to Wi-Fi. Enter a city name using plain letters and tap **Find** or press **Enter**. Search matches names regardless of diacritics. Select a result by region and country, then tap **Save** or press **Enter**. The device saves the city immediately. Use **Saved city** to select your last search result again, including while offline. **Preset cities** and **GPS location** are also available. The default is Prague. Location search uses [Open-Meteo geocoding with GeoNames data](https://open-meteo.com/en/docs/geocoding-api).
+
+The device fetches current conditions and the forecast together from Open-Meteo after Wi-Fi connects and the system clock synchronizes, then refreshes about every 30 minutes while unlocked. In GPS mode, downloads also require a valid fix. The device sends coordinates rounded to two decimal places over HTTPS and saves the weather result with the label **GPS location**. The last successful result remains visible under its original location when Wi-Fi or the GPS fix is lost, including after a restart or during the first download for a new city. A saved current reading from an older firmware remains available while the device waits for its first forecast. USB serial `o` shows the cached result and selected source outside Audio and text editors.
+
 ## Wi-Fi
 
 1. Tap a 2.4 GHz network or select it with **W** and **S** and press **Enter**. Open networks connect directly. WPA, WPA2, and WPA3 Personal networks prompt for a password.
-2. Use the on-screen or physical keyboard. **Case** or **Alt** changes the letter case, and **Sym** shows numbers and symbols. In symbol mode, **More** or **Alt** switches symbol sets. Tap **<** or press **Del** to erase a character. Tap **Back** or press **Shift + Del** to return to the network list.
-3. Tap **Join** or press **Enter** to connect. Once DHCP assigns an IPv4 address, the display shows it and the firmware stores the network name and password in the ESP32's internal NVS. The firmware masks the password as you type. Each successful manual connection replaces the previous saved profile.
+2. Use the on-screen or physical keyboard. **Case** or **Alt** changes the letter case, and **Sym** shows numbers and symbols. In symbol mode, **More** or **Alt** switches symbol sets. Tap **<** or press **Del** to erase a character. Tap **Back** or press **Shift + Del** to return to the network list. The most recently typed character is briefly visible. Tap **Show** or **Hide** to control visibility for the whole field during entry.
+3. Tap **Join** or press **Enter** to hide the password and connect. Once DHCP assigns an IPv4 address, the display shows it and the firmware stores the network name and password in the ESP32's internal NVS. Each successful manual connection replaces the previous saved profile. The reveal control is available only in the password entry screen.
 
 On startup, the device tries the saved network first. If it has no profile or cannot connect, it scans for visible networks and orders them by signal strength. Tap **Scan** or press **R** to rescan or choose another network. Tap **Disconnect** or press **Del** to disconnect. Tap **Forget** or press **F** to clear the saved profile.
 
@@ -43,6 +59,8 @@ Open **Card recordings** or press **L** to browse the saved clips, newest first.
 Use **−/+** or **A/D** to adjust playback volume. The firmware saves that setting as it changes. Tap **Test tone** or press **E** to check the selected output. **Del** stops an active recording or playback. Over USB serial, send `u` from Home to open Audio, `e` to play the tone there, `x` to read audio status, or `y` to check the card.
 
 Tap **Speaker / Headphones** or press **O** while Audio is idle to select the output. **Headphones** plays through the audio jack with the internal speaker amplifier powered off. The output choice is saved. The jack's microphone contact is grounded on this board, so recording uses the built-in microphone.
+
+Open **Internet radio** or press **M** in Audio once Wi-Fi is connected. Tap a station or select it with **W/S** and **Enter**. The built-in list plays the Czech Radio MP3 streams for Radiožurnál, Dvojka, Vltava, and Jazz. Use **−/+** or **A/D** to change the shared volume during playback. Tap the active station or press **Del** to stop. Tap **Back** to return to Audio. Playback also stops when leaving Audio. The same radio keys work over USB serial.
 
 ## Touch buttons
 
@@ -76,12 +94,14 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 
 1. Audio through the ES8311. The Audio app provides a speaker test, volume, and short recordings in RAM.
 2. microSD. Audio saves and opens WAV clips on the card. A general file browser and offline files remain future work.
-3. Power and field testing. Add a lock screen with the clock and cached weather, with **W** to wake and unlock. Measure the battery cost of refreshing the clock while locked, and verify GPS and GPS time sync outdoors.
-4. Weather. Use a saved place or an optional GPS position to show current conditions and a short forecast. Keep the last successful forecast available offline and show when it was updated. [Open-Meteo Forecast API](https://open-meteo.com/en/docs) · [Geocoding API](https://open-meteo.com/en/docs/geocoding-api)
-5. Internet radio. Stream a short list of saved stations over Wi-Fi using the same volume and speaker controls.
-6. Experiments.
+3. Power and field testing. Measure battery use while locked and verify GPS and GPS time sync outdoors.
+4. Weather. The lock screen shows cached current conditions and a three-day forecast for a city found by name, a preset city, or GPS location. [Open-Meteo Forecast API](https://open-meteo.com/en/docs) · [Geocoding API](https://open-meteo.com/en/docs/geocoding-api)
+5. Internet radio. Audio streams four built-in Czech Radio stations over Wi-Fi using the shared volume and output controls.
+6. Games and experiments.
    - Web. Try a paginated text reader with links.
-   - Doom. Evaluate an ESP32-S3 engine port against the e-paper refresh speed.
+   - Doom. Portrait display testing is on hold after the initial e-paper experiment.
+   - Snake. Build our own grid-based game for the thumb keyboard, with a paced mode and redraws limited to the changed cells where possible.
+   - Falling blocks (Tetris-inspired). Build our own puzzle game with an original set of pieces and scoring. Try a turn-based mode where each move or rotation also advances the fall by one row.
 7. LoRa and cellular. Add LoRa send and receive with a second radio, then test A7682E registration, SMS, calls, and data with a SIM.
    - Contacts. Store names and phone numbers on the device. Add, edit, delete, and search contacts without a SIM.
    - Phone. Dial a contact or enter a number with the touchscreen or hardware keyboard. Show call status and offer controls to answer, decline, and end calls.

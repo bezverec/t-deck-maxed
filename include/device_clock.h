@@ -16,6 +16,7 @@ struct Reading {
     char date[11];
     char zone[5];
     Source source;
+    uint8_t second;
 };
 
 void setMode(Mode mode);
