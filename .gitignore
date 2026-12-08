@@ -1,0 +1,12 @@
+.pio/
+build/
+*.bin
+*.elf
+*.hex
+*.map
+*.uf2
+*.log
+.env
+.env.*
+wifi_secrets.h
+secrets.h

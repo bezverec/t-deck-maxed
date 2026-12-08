@@ -1,0 +1,59 @@
+#pragma once
+
+#include <Adafruit_GFX.h>
+#include <WiFi.h>
+#include <vector>
+
+#include "keypad_layout.h"
+
+class WifiMenu {
+public:
+    enum class Page { Scanning, Networks, Password, Connecting, Connected };
+
+    void begin();
+    void startScan(const char* notice = "");
+    void update();
+    void handleKey(Keypad::Key key, bool shifted);
+    void draw(Adafruit_GFX& display, bool keypadReady) const;
+    void printStatus() const;
+    Page page() const { return page_; }
+    bool takeRedraw();
+
+private:
+    struct Network {
+        char ssid[33];
+        uint8_t bssid[6];
+        int32_t channel;
+        int8_t rssi;
+        wifi_auth_mode_t auth;
+    };
+
+    enum class Input { Lower, Upper, Symbols, Extra };
+    static constexpr int RowsPerPage = 6;
+
+    void finishScan(int16_t count);
+    void selectNetwork();
+    void connect();
+    bool startConnection(const char* ssid, const char* password, bool automatic,
+                         int32_t channel = 0, const uint8_t* bssid = nullptr);
+    void abortConnection(const char* notice);
+    void forgetProfile();
+    void handlePasswordKey(Keypad::Key key, bool shifted);
+    void clearPassword();
+    void openNetworks(const char* notice);
+
+    std::vector<Network> networks_;
+    int selected_ = 0;
+    int firstVisible_ = 0;
+    Page page_ = Page::Networks;
+    Input input_ = Input::Lower;
+    char password_[65] = {};
+    size_t passwordLength_ = 0;
+    String activeSsid_;
+    IPAddress ip_;
+    const char* notice_ = "";
+    uint32_t started_ = 0;
+    int16_t scanResult_ = WIFI_SCAN_FAILED;
+    bool usingSavedProfile_ = false;
+    bool redraw_ = true;
+};
