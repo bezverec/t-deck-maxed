@@ -1,0 +1,45 @@
+#pragma once
+
+#include "mesh_packet.h"
+
+namespace MeshRadio {
+enum class Preset : uint8_t { MediumFast, LongFast };
+
+struct Settings {
+    char name[MeshPacket::MaxName + 1] = "T-Deck Max";
+    char shortName[MeshPacket::MaxCallsign + 1] = "TDM";
+    Preset preset = Preset::MediumFast;
+    uint8_t enabled = 1;
+    uint8_t transmit = 0;
+    uint8_t hops = 2;
+    uint16_t minSendSeconds = 60;
+    uint16_t announceMinutes = 0;
+    uint8_t power = 14;
+    uint8_t boosted = 0;
+    uint8_t lockPreview = 1;
+};
+
+struct Message {
+    uint32_t from;
+    int16_t rssi;
+    Preset preset;
+    char text[MeshPacket::MaxFrame + 1];
+};
+
+void begin();
+void setSuspended(bool suspended);
+void poll();
+void update();
+const Settings& settings();
+bool save(const Settings& settings);
+const char* channelName(Preset preset);
+const char* status();
+void printStatus();
+unsigned messageCount();
+uint32_t revision();
+const Message* message(unsigned offset);
+void senderName(uint32_t from, char* text, size_t length);
+const char* queueText(const char* text);
+const char* queueNodeInfo();
+const char* sendStatus();
+}

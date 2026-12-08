@@ -19,6 +19,7 @@ public:
     bool ntpSelected() const { return row_ == NtpServers; }
     bool weatherSelected() const { return row_ == WeatherPlace; }
     bool audioSelected() const { return row_ == AudioSettings; }
+    bool meshSelected() const { return row_ == MeshSettings; }
     bool powerSaving() const { return values_.powerSaving; }
     void update();
     bool takeRedraw();
@@ -28,7 +29,7 @@ public:
 private:
     enum class LightOverride : uint8_t { None, Timed, Held };
     enum Row : uint8_t { DisplayLight, KeyboardLight, Vibrations, VibrationTest, TimeMode, NtpServers,
-                         WeatherPlace, LockMode, AudioSettings, RowCount };
+                         WeatherPlace, LockMode, AudioSettings, MeshSettings, RowCount };
     struct Values {
         uint8_t display;
         uint8_t keyboard;

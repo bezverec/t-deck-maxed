@@ -1,7 +1,6 @@
 #include <Adafruit_TCA8418.h>
 #include <Arduino.h>
 #include <GxEPD2_BW.h>
-#include <RadioLib.h>
 #include <SPI.h>
 #include <Wire.h>
 #include <driver/gpio.h>
@@ -20,6 +19,8 @@
 #include "device_clock.h"
 #include "device_settings.h"
 #include "gps_status.h"
+#include "mesh_menu.h"
+#include "mesh_radio.h"
 #include "ntp_menu.h"
 #include "power_status.h"
 #include "touch_buttons.h"
@@ -33,10 +34,6 @@ GxEPD2_BW<GxEPD2_310_GDEQ031T10, GxEPD2_310_GDEQ031T10::HEIGHT> display(
     GxEPD2_310_GDEQ031T10(Board::DisplayCs, Board::DisplayDc,
                         Board::DisplayReset, Board::DisplayBusy));
 Adafruit_TCA8418 keypad;
-// The display, radio and SD slot share SPI. The application owns the bus.
-Module radioModule(Board::RadioCs, Board::RadioIrq, Board::RadioReset, Board::RadioBusy,
-                   SPI);
-SX1262 radio(&radioModule);
 bool keypadReady = false;
 bool keypadWakeReady = false;
 bool modemRailEnabled = false;
@@ -48,8 +45,9 @@ NtpMenu ntpMenu;
 WeatherMenu weatherMenu;
 AudioMenu audio;
 Calculator calculator;
+MeshMenu meshMenu;
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
-                    Calculator, Locked };
+                    Calculator, Mesh, MeshSettings, Locked };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 Screen screen = Screen::Home;
 int selectedApp = 0;
@@ -69,12 +67,12 @@ constexpr int HomeValueY = HomeClockTop + 3;
 constexpr int HomeValueTextSize = 3;
 constexpr int LockClockTop = 48;
 constexpr int LockClockHeight = 80;
-constexpr char FirmwareVersion[] = "v00.16.00";
+constexpr char FirmwareVersion[] = "v00.17.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
 constexpr Ui::Rect RefreshButton{12, 246, 216, 34};
 constexpr Screen Apps[] = {Screen::Wifi, Screen::Settings, Screen::Diagnostics, Screen::Radio,
-                           Screen::Recorder, Screen::Calculator};
+                           Screen::Recorder, Screen::Calculator, Screen::Mesh};
 constexpr int AppCount = sizeof(Apps) / sizeof(Apps[0]);
 constexpr int VisibleApps = 3;
 constexpr Ui::Rect PreviousApps{12, 216, 66, 31};
@@ -91,7 +89,6 @@ struct Status {
     String modem = "Not checked";
     String sim = "-";
     String lte = "-";
-    String lora = "Not checked";
 };
 
 Status diagnostics;
@@ -121,6 +118,7 @@ struct LockSleepStatus {
     int remainingMah = -1;
 };
 LockSleepStatus lockSleep;
+uint32_t displayedMeshRevision = 0;
 
 struct AtReply {
     bool ok = false;
@@ -145,6 +143,7 @@ AtReply queryModem(const char* command, uint32_t timeoutMs, const char* prefix =
     bool overflow = false;
     while (millis() - started < timeoutMs) {
         Gps::update();
+        MeshRadio::poll();
         const int byte = Serial1.read();
         if (byte < 0) {
             delay(2);
@@ -313,28 +312,6 @@ void startSharedSpi()
     SPI.begin(Board::SpiClock, Board::SpiMiso, Board::SpiMosi);
 }
 
-String checkLoRa()
-{
-    if (!BoardIO::setExpanderOutput(Board::RadioAntenna, true) ||
-        !BoardIO::setExpanderOutput(Board::RadioPower, true)) {
-        return "Power control failed";
-    }
-    delay(10);
-    // Match the TCXO voltage used by LILYGO's factory firmware.
-    constexpr float frequencyMHz = 868.0;
-    constexpr float tcxoVoltage = 2.4;
-    const int16_t result = radio.begin(frequencyMHz, 125.0, 9, 7,
-                                      RADIOLIB_SX126X_SYNC_WORD_PRIVATE, 10, 8, tcxoVoltage);
-    if (result == RADIOLIB_ERR_NONE) {
-        radio.sleep();
-    }
-    BoardIO::writeExpanderPin(Board::RadioPower, false);
-    if (result == RADIOLIB_ERR_NONE) {
-        return "SX1262 OK (local test)";
-    }
-    return "SX1262 error " + String(result);
-}
-
 void drawLine(int y, const String& value)
 {
     display.setCursor(12, y);
@@ -448,6 +425,8 @@ const char* screenName(Screen page)
     case Screen::Recorder: return "Recorder";
     case Screen::Radio: return "Internet Radio";
     case Screen::Calculator: return "Calculator";
+    case Screen::Mesh: return "Messages";
+    case Screen::MeshSettings: return "LoRa settings";
     case Screen::Locked: return "Locked";
     }
     return "";
@@ -456,6 +435,11 @@ const char* screenName(Screen page)
 bool isAudioScreen(Screen page)
 {
     return page == Screen::AudioSettings || page == Screen::Recorder || page == Screen::Radio;
+}
+
+bool isMeshScreen(Screen page)
+{
+    return page == Screen::Mesh || page == Screen::MeshSettings;
 }
 
 void drawWeatherSun(int x, int y)
@@ -559,7 +543,7 @@ void drawHeader()
         display.drawRect(17, 19, 13, 9, GxEPD_BLACK);
         const bool compact = screen == Screen::Diagnostics || screen == Screen::Ntp ||
                              screen == Screen::WeatherPlace || screen == Screen::Radio ||
-                             screen == Screen::AudioSettings;
+                             screen == Screen::AudioSettings || screen == Screen::MeshSettings;
         display.setTextSize(compact ? 1 : 2);
         display.setCursor(44, compact ? 16 : 12);
         display.print(screenName(screen));
@@ -630,10 +614,18 @@ void drawAppIcon(Screen app, int x, int y)
             }
         }
         break;
+    case Screen::Mesh:
+        display.drawRoundRect(x - 15, y - 11, 30, 19, 3, GxEPD_BLACK);
+        display.drawLine(x - 9, y + 8, x - 9, y + 13, GxEPD_BLACK);
+        display.drawLine(x - 9, y + 13, x - 3, y + 8, GxEPD_BLACK);
+        display.drawFastHLine(x - 9, y - 5, 18, GxEPD_BLACK);
+        display.drawFastHLine(x - 9, y + 1, 13, GxEPD_BLACK);
+        break;
     case Screen::Home:
     case Screen::Ntp:
     case Screen::WeatherPlace:
     case Screen::AudioSettings:
+    case Screen::MeshSettings:
     case Screen::Locked:
         break;
     }
@@ -777,7 +769,7 @@ void drawDiagnostics()
     drawLine(53, "A7682E: " + diagnostics.modem);
     drawLine(68, "SIM: " + diagnostics.sim);
     drawLine(83, "LTE: " + diagnostics.lte);
-    drawLine(98, "LoRa: " + diagnostics.lora);
+    drawLine(98, String("LoRa: ") + MeshRadio::status());
     if (power.currentKnown) {
         display.setCursor(12, 116);
         display.printf("Battery avg: %+d mA", power.averageCurrentMa);
@@ -848,12 +840,12 @@ void renderIfNeeded()
             case Screen::Recorder:
             case Screen::Radio: audio.draw(display); break;
             case Screen::Calculator: calculator.draw(display); break;
+            case Screen::Mesh:
+            case Screen::MeshSettings: meshMenu.draw(display); break;
             case Screen::Locked:
                 drawLockClock();
                 drawLockWeather();
-                drawCenteredText(273, 1, lockSleep.powerSaving ? "Power saver" : "Normal standby");
-                drawCenteredText(284, 2, "W Unlock");
-                drawCenteredText(306, 1, "Space Lights   Space+L Hold");
+                MeshMenu::drawLock(display, lockSleep.powerSaving);
                 break;
             }
         } else if (drawReadout) {
@@ -914,14 +906,13 @@ void refreshDiagnostics()
 {
     Status status;
     const bool modemResponded = checkModem(status);
-    status.lora = checkLoRa();
     if (modemResponded) {
         shutdownModem();
     }
     diagnostics = status;
     updateStatusBar(true);
     Serial.printf("Diagnostics | A7682E: %s | LTE: %s | LoRa: %s | Keypad: %s | Display: %dx%d\n",
-                  status.modem.c_str(), status.lte.c_str(), status.lora.c_str(),
+                  status.modem.c_str(), status.lte.c_str(), MeshRadio::status(),
                   keypadReady ? "OK" : "unavailable", display.width(), display.height());
     if (screen == Screen::Diagnostics) {
         redraw = true;
@@ -1040,6 +1031,9 @@ void showScreen(Screen next, InputSource source)
     if (isAudioScreen(screen)) {
         audio.close();
     }
+    if (isMeshScreen(screen) && !meshMenu.close()) {
+        return;
+    }
     if (screen == Screen::Wifi) {
         wifi.hidePassword();
     }
@@ -1047,7 +1041,8 @@ void showScreen(Screen next, InputSource source)
         weatherMenu.close();
     }
     if (next == Screen::Settings) {
-        settings.open(screen == Screen::Ntp || screen == Screen::WeatherPlace || screen == Screen::AudioSettings);
+        settings.open(screen == Screen::Ntp || screen == Screen::WeatherPlace ||
+                      screen == Screen::AudioSettings || screen == Screen::MeshSettings);
     } else if (next == Screen::Ntp) {
         ntpMenu.open();
     } else if (next == Screen::WeatherPlace) {
@@ -1055,6 +1050,8 @@ void showScreen(Screen next, InputSource source)
     } else if (isAudioScreen(next)) {
         audio.open(next == Screen::Radio ? AudioMenu::View::Radio :
                    next == Screen::Recorder ? AudioMenu::View::Recorder : AudioMenu::View::Settings);
+    } else if (isMeshScreen(next)) {
+        meshMenu.open(next == Screen::MeshSettings);
     } else if (next == Screen::Diagnostics) {
         displayedGps = Gps::reading();
         lastGpsRefresh = millis();
@@ -1068,10 +1065,12 @@ void showScreen(Screen next, InputSource source)
         lockSleep = {};
         lockSleep.powerSaving = settings.powerSaving();
         lockSleep.gpsPaused = lockSleep.powerSaving && Gps::suspend();
+        MeshRadio::setSuspended(lockSleep.powerSaving);
         lockSleep.modemSupplyOff = !modemRailEnabled;
         sleepFailed = false;
     } else if (screen == Screen::Locked) {
         Gps::resume();
+        MeshRadio::setSuspended(false);
         restoreUsbSerial();
         if (wifiSuspended) {
             wifiSuspended = false;
@@ -1091,11 +1090,15 @@ bool editingText()
 {
     return (screen == Screen::Wifi && wifi.page() == WifiMenu::Page::Password) ||
            (screen == Screen::Ntp && ntpMenu.editing()) ||
-           (screen == Screen::WeatherPlace && weatherMenu.editing());
+           (screen == Screen::WeatherPlace && weatherMenu.editing()) ||
+           (isMeshScreen(screen) && meshMenu.editing());
 }
 
 Screen settingsSubpage()
 {
+    if (settings.meshSelected()) {
+        return Screen::MeshSettings;
+    }
     if (settings.audioSelected()) {
         return Screen::AudioSettings;
     }
@@ -1150,6 +1153,12 @@ void handleKey(Keypad::Key key, InputSource source)
         }
         return;
     }
+    if (isMeshScreen(screen)) {
+        if (meshMenu.handleKey(key, heldShiftKeys != 0)) {
+            showScreen(screen == Screen::MeshSettings ? Screen::Settings : Screen::Home, source);
+        }
+        return;
+    }
     if (screen == Screen::Calculator) {
         char input = ch;
         if (source == InputSource::Keyboard) {
@@ -1178,6 +1187,8 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::Radio, source);
         } else if (ch == 'c') {
             showScreen(Screen::Calculator, source);
+        } else if (ch == 'k') {
+            showScreen(Screen::Mesh, source);
         } else if (ch == 'l' && keypadReady) {
             showScreen(Screen::Locked, source);
         }
@@ -1187,7 +1198,8 @@ void handleKey(Keypad::Key key, InputSource source)
         if (ch == Keypad::Delete) {
             showScreen(Screen::Home, source);
         } else if (ch == Keypad::Enter &&
-                   (settings.ntpSelected() || settings.weatherSelected() || settings.audioSelected())) {
+                   (settings.ntpSelected() || settings.weatherSelected() || settings.audioSelected() ||
+                    settings.meshSelected())) {
             showScreen(settingsSubpage(), source);
         } else {
             settings.handleKey(ch);
@@ -1286,6 +1298,12 @@ void handleTouch()
         }
         break;
     case Screen::Calculator: readoutRedraw |= calculator.handleTap(touch.x, touch.y); break;
+    case Screen::Mesh:
+    case Screen::MeshSettings:
+        if (meshMenu.handleTap(touch.x, touch.y)) {
+            showScreen(Screen::Settings, InputSource::Touch);
+        }
+        break;
     case Screen::Diagnostics:
         if (RefreshButton.contains(touch.x, touch.y)) {
             refreshDiagnostics();
@@ -1322,12 +1340,20 @@ void pollInputs()
     }
     pendingWakeCause = ESP_SLEEP_WAKEUP_UNDEFINED;
     while (Serial.available()) {
-        const int ch = tolower(Serial.read());
+        const int raw = Serial.read();
+        const int ch = tolower(raw);
         if (screen == Screen::Calculator) {
             if (ch == '?') {
                 calculator.printStatus();
             } else if (ch > 0) {
                 handleKey({static_cast<char>(ch), 0, 0}, InputSource::Usb);
+            }
+        } else if (isMeshScreen(screen)) {
+            if (ch == 'j' && !meshMenu.editing()) {
+                MeshRadio::printStatus();
+            } else if (ch > 0) {
+                const char key = ch == 127 ? Keypad::Delete : static_cast<char>(meshMenu.editing() ? raw : ch);
+                handleKey({key, key, key}, InputSource::Usb);
             }
         } else if ((screen == Screen::Ntp && ntpMenu.editing()) ||
             (screen == Screen::WeatherPlace && weatherMenu.editing())) {
@@ -1340,6 +1366,8 @@ void pollInputs()
             settings.printStatus();
         } else if (ch == 'z') {
             printLockSleepStatus();
+        } else if (ch == 'j') {
+            MeshRadio::printStatus();
         } else if (ch == 'o' && !isAudioScreen(screen)) {
             Weather::printStatus();
             Weather::printSource();
@@ -1379,7 +1407,7 @@ void pollInputs()
         } else if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Ntp ||
                    screen == Screen::WeatherPlace) {
             if (ch == 'h' || ch == 'g' || ch == 'd' || ch == 'u' || ch == 'm' || ch == 'c' || ch == 'w' || ch == 's' ||
-                ch == 'a' || ch == 'l' || ch == '\n' || ch == '\b' || ch == 127) {
+                ch == 'k' || ch == 'a' || ch == 'l' || ch == '\n' || ch == '\b' || ch == 127) {
                 handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
             }
         } else if (ch == 'h' || ch == 'g' || ch == 'd') {
@@ -1425,12 +1453,14 @@ void setup()
     startSharedSpi();
     CardRecordings::mount();
     CardRecordings::printStatus();
+    MeshRadio::begin();
     display.init(0, true, 2, false);
     display.setRotation(0);
     display.setTextColor(GxEPD_BLACK);
     display.setTextWrap(false);
     display.epd2.setBusyCallback([](const void*) {
         audio.update();
+        MeshRadio::poll();
         delay(1);
     });
 
@@ -1449,6 +1479,7 @@ void loop()
 {
     Gps::update();
     audio.update();
+    MeshRadio::update();
     if (!wifiSuspended) {
         wifi.update();
     }
@@ -1480,6 +1511,17 @@ void loop()
         redraw = true;
     }
     if (audio.takeRedraw() && isAudioScreen(screen)) {
+        redraw = true;
+    }
+    const uint32_t meshRevision = MeshRadio::revision();
+    if (meshRevision != displayedMeshRevision) {
+        displayedMeshRevision = meshRevision;
+        if (screen == Screen::Locked || screen == Screen::Diagnostics ||
+            (screen == Screen::Mesh && !meshMenu.editing())) {
+            redraw = true;
+        }
+    }
+    if (meshMenu.takeRedraw() && isMeshScreen(screen)) {
         redraw = true;
     }
     if (screen == Screen::Diagnostics) {

@@ -14,13 +14,13 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, and **Calculator** three at a time. Use **W/S** to move through the list and **Enter** to open the selection. On the touch screen, use **Prev** and **Next** to scroll, then tap an app. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field.
+Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Calculator**, and **Messages** three at a time. Use **W/S** to move through the list and **Enter** to open the selection. On the touch screen, use **Prev** and **Next** to scroll, then tap an app. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field.
 
 Tap **Lock** on Home or press **L** to lock the device. The e-paper shows the local clock, date, cached weather, and selected lock mode. Both lights turn off. Press **W** to unlock and return Home.
 
 Press **Space** to light the screen and keyboard for ten seconds. Press it again to end the preview early. Hold **Space** and press **L** to keep both lights on until you repeat the shortcut or turn off the device. These shortcuts work while locked and use temporary brightness when a saved light level is zero. The processor stays awake while the shortcut is keeping the lights on. Space and L retain their normal text-entry behavior in the Wi-Fi and NTP editors.
 
-In **Settings → Lock mode**, choose **Normal** or **Power saver**. **Normal** is the default and keeps the processor, Wi-Fi, and GPS active while locked. **Power saver** pauses Wi-Fi and GPS and puts the ESP32-S3 in light sleep between clock updates and key events. After unlocking, Wi-Fi reconnects to its saved network and GPS starts acquiring again. The clock keeps running from its last synchronization.
+In **Settings → Lock mode**, choose **Normal** or **Power saver**. **Normal** is the default and keeps the processor, Wi-Fi, GPS, and enabled LoRa radio active while locked. New public LoRa messages appear below the cached forecast. **Power saver** pauses Wi-Fi, GPS, and LoRa and puts the ESP32-S3 in light sleep between clock updates and key events. Unlocking restores the paused services. The clock keeps running from its last synchronization.
 
 USB serial `l` can start the lock. In **Power saver**, USB disconnects while the processor sleeps. Reopen the serial monitor after pressing **W**. Send `z` for the selected mode and the last session's sleep and keypad wake statistics. For a battery-only check, unplug USB and leave the device locked in **Power saver** for about two minutes. Wake with **W**, reconnect USB, and send `z` to read the last sample. **Diagnostics** and USB serial `b` show the battery gauge's current reading and remaining capacity.
 
@@ -66,6 +66,18 @@ Open **Internet Radio** from Home or press **M**. With Wi-Fi connected, tap a st
 
 Open **Settings → Audio** to adjust the saved volume, choose **Speaker / Headphones**, or play a **Test tone**. The keyboard shortcuts on this page are **A/D** for volume, **O** for output, and **E** for the test tone. Recorder and Internet Radio use the same preferences. USB serial `x` shows the audio status.
 
+## LoRa messages
+
+**Messages** on Home (shortcut **K**) receives public Meshtastic text over the SX1262. Use **W/S** to browse the last 12 received messages in RAM. The newest message is also shown on the Normal lock screen if **Lock preview** is enabled. Received Czech characters are shown without accents on the built-in font.
+
+The default public profile is **EU_868**, **MediumFast**, **869.525 MHz** (automatic slot or explicit slot 1), with the standard public key `AQ==`. **LongFast** is available for networks using that preset. Both profiles use the built-in antenna. [Meshtastic radio settings](https://meshtastic.org/docs/overview/radio-settings/) · [Channel settings](https://meshtastic.org/docs/configuration/radio/channels/)
+
+Open **Settings → LoRa** to set the long and short device names, switch the radio or transmission on/off, and adjust the outgoing hop limit, minimum send gap, name announcement interval, transmit power, receiver gain, and lock preview. Leave with **Save/Back**, **Del**, or **H** to apply and save.
+
+Transmission starts disabled. With it enabled, use **New message** or **Enter** to compose a public broadcast, then **Enter** to send. **Announce name** or **I** sends your device names. Automatic name announcements are off by default. Both kinds of transmission use the configured minimum send gap (60 seconds by default), a channel check, and an airtime limit. The default hop limit is 2. This client receives and originates public messages and node names. It does not forward other nodes' packets or implement private channels, PKI messages, or a phone connection.
+
+USB serial `j` shows the radio state and counters, including when locked in **Normal**. It does not log the message text.
+
 ## Calculator
 
 Open **Calculator** or press **C** from Home. Use the touch buttons or the number and operator symbols printed on the keyboard. The calculator works offline and supports decimals, parentheses, and the four basic operations. Press **Enter** to calculate, **Del** to erase a character, and **Shift + Del** to clear. Press an operator after a result to continue with that value. Over USB serial, send `c` from Home to open it, then use an expression followed by `=` and `?` to read the result.
@@ -104,7 +116,7 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 2. microSD. Audio saves and opens WAV clips on the card. A general file browser and offline files remain future work.
 3. Power and field testing. Measure battery use while locked and verify GPS and GPS time sync outdoors.
    - Plan the locked power policy alongside incoming LoRa messages and cellular calls. In normal mode, keep the LoRa receiver listening and the cellular modem registered when those services are enabled. Verify on hardware that a LoRa receive interrupt and the modem's ring indication can wake the ESP32 and deliver an alert while the keypad stays locked. Keep the processor awake for an enabled service until that wake path passes testing.
-   - Lock mode now offers **Normal** and **Power saver**. Extend the mode to show which incoming services are paused when LoRa and cellular reception are added.
+   - Lock mode now offers **Normal** and **Power saver**. LoRa can stay online in **Normal**. Extend the mode status when cellular reception is added.
 4. Weather. The lock screen shows cached current conditions and a three-day forecast for a city found by name, a preset city, or GPS location. [Open-Meteo Forecast API](https://open-meteo.com/en/docs) · [Geocoding API](https://open-meteo.com/en/docs/geocoding-api)
 5. Internet radio. Audio streams four built-in Czech Radio stations over Wi-Fi using the shared volume and output controls.
 6. Games and experiments.
@@ -112,6 +124,6 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
    - Doom. Portrait display testing is on hold after the initial e-paper experiment.
    - Snake. Build our own grid-based game for the thumb keyboard, with a paced mode and redraws limited to the changed cells where possible.
    - Falling blocks (Tetris-inspired). Build our own puzzle game with an original set of pieces and scoring. Try a turn-based mode where each move or rotation also advances the fall by one row.
-7. LoRa and cellular. Add LoRa send and receive with a second radio, then test A7682E registration, SMS, calls, and data with a SIM.
+7. LoRa and cellular. Public Meshtastic messages are available on the SX1262. Test A7682E registration, SMS, calls, and data with a SIM.
    - Contacts. Store names and phone numbers on the device. Add, edit, delete, and search contacts without a SIM.
    - Phone. Dial a contact or enter a number with the touchscreen or hardware keyboard. Show call status and offer controls to answer, decline, and end calls.

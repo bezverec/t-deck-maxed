@@ -312,7 +312,7 @@ bool DeviceSettings::handleKey(char key)
         const bool saving = key == 'd' || (key == Keypad::Enter && !values_.powerSaving);
         if (saving != values_.powerSaving) {
             values_.powerSaving = saving;
-            notice_ = saving ? "Wi-Fi and GPS pause in lock." : "Wi-Fi and GPS stay active.";
+            notice_ = saving ? "Wi-Fi, GPS and LoRa pause." : "Wi-Fi, GPS and LoRa stay on.";
             playFeedback();
             printStatus();
         }
@@ -366,7 +366,7 @@ bool DeviceSettings::handleTap(int x, int y)
         }
         row_ = static_cast<Row>(firstRow_ + slot);
         redraw_ = true;
-        if (row_ == NtpServers || row_ == WeatherPlace || row_ == AudioSettings) {
+        if (row_ == NtpServers || row_ == WeatherPlace || row_ == AudioSettings || row_ == MeshSettings) {
             return true;
         }
         if (row_ == DisplayLight || row_ == KeyboardLight) {
@@ -387,7 +387,7 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
 {
     constexpr int Left = 12;
     const char* labels[] = {"Display light", "Keyboard light", "Vibrations", "Test vibration",
-                            "Time mode", "NTP servers", "Weather place", "Lock mode", "Audio"};
+                            "Time mode", "NTP servers", "Weather place", "Lock mode", "Audio", "LoRa"};
     const String values[] = {
         String(values_.display) + "%",
         String(values_.keyboard) + "%",
@@ -397,6 +397,7 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
         "Edit",
         "Choose",
         values_.powerSaving ? "Power saver" : "Normal",
+        "Open",
         "Open",
     };
 
