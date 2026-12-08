@@ -8,6 +8,7 @@
 #include "audio_menu.h"
 #include "board_io.h"
 #include "board_pins.h"
+#include "card_recordings.h"
 #include "device_clock.h"
 #include "device_settings.h"
 #include "gps_status.h"
@@ -48,7 +49,7 @@ WifiMenu::Page displayedPage = WifiMenu::Page::Scanning;
 constexpr int HeaderHeight = 40;
 constexpr int HomeClockTop = 272;
 constexpr int HomeClockHeight = 28;
-constexpr char FirmwareVersion[] = "v00.05.00";
+constexpr char FirmwareVersion[] = "v00.06.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect RefreshButton{12, 246, 216, 34};
 constexpr Screen Apps[] = {Screen::Wifi, Screen::Settings, Screen::Diagnostics, Screen::Audio};
@@ -475,7 +476,8 @@ void drawDiagnostics()
     }
     drawLine(232, String("Time: ") + DeviceClock::sourceLabel(displayedClock.source));
     Ui::button(display, RefreshButton, "Run tests");
-    drawLine(296, "R Run tests   H Home");
+    drawLine(287, CardRecordings::mounted() ? "microSD: Mounted" : "microSD: Card unavailable");
+    drawLine(305, "R Run tests   H Home");
 }
 
 void renderIfNeeded()
@@ -587,6 +589,8 @@ void showScreen(Screen next, InputSource source)
         settings.open();
     } else if (next == Screen::Ntp) {
         ntpMenu.open();
+    } else if (next == Screen::Audio) {
+        audio.open();
     } else if (next == Screen::Diagnostics) {
         displayedGps = Gps::reading();
         lastGpsRefresh = millis();
@@ -747,8 +751,12 @@ void pollInputs()
             DeviceClock::printStatus();
         } else if (ch == 'x') {
             audio.printStatus();
-        } else if (screen == Screen::Audio && (ch == 'e' || ch == 'a' || ch == 'd')) {
-            audio.handleKey(static_cast<char>(ch));
+        } else if (ch == 'y') {
+            CardRecordings::printStatus();
+        } else if (screen == Screen::Audio &&
+                   (ch == 'e' || ch == 'a' || ch == 'd' || ch == 'l' || ch == 'o' ||
+                    ch == 's' || ch == 'w' || ch == '\n' || ch == '\b' || ch == 127)) {
+            audio.handleKey(ch == 127 ? Keypad::Delete : static_cast<char>(ch));
         } else if (ch == 'b') {
             updateStatusBar(true);
             printStatusBar();
@@ -788,6 +796,8 @@ void setup()
     audio.begin();
     TouchInput::begin();
     startSharedSpi();
+    CardRecordings::mount();
+    CardRecordings::printStatus();
     display.init(0, true, 2, false);
     display.setRotation(0);
     display.setTextColor(GxEPD_BLACK);
@@ -817,6 +827,7 @@ void loop()
     settings.update();
     pollInputs();
     handleTouch();
+    audio.updateStorage();
     if (wifi.takeRedraw() && screen == Screen::Wifi) {
         fullRedraw |= displayedPage != wifi.page();
         redraw = true;

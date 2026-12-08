@@ -12,6 +12,7 @@
 namespace {
 constexpr char AudioNamespace[] = "tdeck-audio";
 constexpr char VolumeKey[] = "volume";
+constexpr char HeadphonesKey[] = "headphones";
 constexpr unsigned CaptureSeconds = 10;
 constexpr unsigned CaptureSamples = AudioCodec::SampleRate * CaptureSeconds;
 constexpr unsigned ToneSamples = AudioCodec::SampleRate * 350 / 1000;
@@ -20,11 +21,33 @@ constexpr unsigned BlockSize = 256;
 constexpr uint32_t TransferTimeoutMs = 750;
 constexpr uint32_t DrainTimeMs = 150;  // Eight 256-frame DMA buffers at 16 kHz, plus a margin.
 constexpr int VolumeStep = 10;
+constexpr Ui::Rect Output{12, 53, 108, 35};
 constexpr Ui::Rect Down{130, 53, 38, 35};
 constexpr Ui::Rect Up{190, 53, 38, 35};
-constexpr Ui::Rect Record{12, 102, 216, 39};
-constexpr Ui::Rect Play{12, 152, 216, 39};
-constexpr Ui::Rect Tone{12, 202, 216, 35};
+constexpr Ui::Rect Record{12, 98, 216, 35};
+constexpr Ui::Rect Play{12, 141, 216, 35};
+constexpr Ui::Rect Tone{12, 184, 216, 33};
+constexpr Ui::Rect Save{12, 225, 100, 34};
+constexpr Ui::Rect Browse{120, 225, 108, 34};
+constexpr Ui::Rect Back{12, 249, 48, 29};
+constexpr Ui::Rect Newer{68, 249, 48, 29};
+constexpr Ui::Rect Older{124, 249, 48, 29};
+constexpr Ui::Rect Rescan{180, 249, 48, 29};
+
+Ui::Rect recordingRow(unsigned row)
+{
+    return {12, 66 + static_cast<int>(row) * 29, 216, 26};
+}
+
+const char* cardError(CardRecordings::Result result)
+{
+    switch (result) {
+    case CardRecordings::Result::Unavailable: return "microSD unavailable.";
+    case CardRecordings::Result::InvalidWav: return "Unsupported or incomplete WAV.";
+    case CardRecordings::Result::NamesExhausted: return "Recording names exhausted.";
+    default: return "microSD read/write failed.";
+    }
+}
 
 int toneSample(unsigned frame)
 {
@@ -40,14 +63,22 @@ void AudioMenu::begin()
     Preferences storage;
     if (storage.begin(AudioNamespace)) {
         volume_ = std::min<uint8_t>(100, storage.getUChar(VolumeKey, volume_));
+        if (storage.isKey(HeadphonesKey)) {
+            headphones_ = storage.getBool(HeadphonesKey);
+        }
     }
     codecDetected_ = AudioCodec::begin();
     Serial.printf("Audio | ES8311 %s\n", codecDetected_ ? "detected" : "unavailable");
 }
 
+void AudioMenu::open()
+{
+    browsing_ = false;
+}
+
 void AudioMenu::close()
 {
-    if (state_ != State::Idle) {
+    if (state_ != State::Idle || savePending_) {
         finish(state_ == State::Recording ? "Recording stopped." : "Playback stopped.");
     }
 }
@@ -65,6 +96,20 @@ void AudioMenu::adjustVolume(int step)
         message_ = saved ? "" : "Could not save volume.";
     }
     Serial.printf("Audio | Volume: %u%%%s\n", static_cast<unsigned>(volume_), saved ? "" : " (unsaved)");
+    redraw_ = true;
+}
+
+void AudioMenu::toggleOutput()
+{
+    if (state_ != State::Idle) {
+        return;
+    }
+    headphones_ = !headphones_;
+    Preferences storage;
+    const bool saved = storage.begin(AudioNamespace) && storage.putBool(HeadphonesKey, headphones_) == 1;
+    message_ = saved ? "" : "Could not save output.";
+    Serial.printf("Audio | Output: %s%s\n", headphones_ ? "Headphones" : "Speaker",
+                  saved ? "" : " (unsaved)");
     redraw_ = true;
 }
 
@@ -93,6 +138,7 @@ void AudioMenu::record()
     }
     codecDetected_ = true;
     recorded_ = 0;
+    savedId_ = 0;
     discard_ = SettleSamples;
     minimum_ = maximum_ = 0;
     lastTransfer_ = millis();
@@ -101,38 +147,41 @@ void AudioMenu::record()
     Serial.println("Audio | Recording started");
 }
 
-void AudioMenu::startPlayback(bool tone)
+bool AudioMenu::startPlayback(State requested, const int16_t* samples, unsigned count)
 {
-    const State requested = tone ? State::Tone : State::Playing;
+    const bool tone = requested == State::Tone;
     if (state_ == requested) {
         finish("Playback stopped.");
-        return;
+        return false;
     }
     if (state_ != State::Idle) {
-        return;
+        return false;
     }
     redraw_ = true;
-    if (!tone && !recorded_) {
+    if (!count) {
         message_ = "Record a clip first.";
-        return;
+        return false;
     }
     if (!volume_) {
         message_ = "Raise the volume to play.";
-        return;
+        return false;
     }
-    if (!AudioCodec::start(AudioCodec::Direction::Playback)) {
+    if (!AudioCodec::start(AudioCodec::Direction::Playback, !headphones_)) {
         codecDetected_ = AudioCodec::detected();
         message_ = "Speaker setup failed.";
         Serial.println("Audio | Speaker setup failed");
-        return;
+        return false;
     }
     codecDetected_ = true;
+    playback_ = samples;
+    playbackCount_ = count;
     played_ = 0;
     lastTransfer_ = millis();
     state_ = requested;
     message_ = tone ? "Playing test tone..." : "Playing recording...";
     Serial.println(tone ? "Audio | Test tone started" : "Audio | Playback started");
     updatePlayback();
+    return state_ == requested;
 }
 
 void AudioMenu::finish(const char* message)
@@ -140,13 +189,130 @@ void AudioMenu::finish(const char* message)
     const bool stopped = AudioCodec::stop();
     if (state_ == State::Recording) {
         Serial.printf("Audio | Captured %u samples | PCM span: %d\n", recorded_, maximum_ - minimum_);
+        savePending_ = recorded_ && CardRecordings::mounted();
     } else {
         Serial.printf("Audio | Sent %u samples\n", played_);
     }
     state_ = State::Idle;
+    playback_ = nullptr;
     message_ = stopped ? message : "Audio shutdown failed.";
     Serial.printf("Audio | %s\n", message_);
     redraw_ = true;
+}
+
+void AudioMenu::saveRecording(bool retryMount)
+{
+    if (state_ != State::Idle) {
+        return;
+    }
+    savePending_ = false;
+    redraw_ = true;
+    if (savedId_) {
+        message_ = "Clip already saved.";
+        return;
+    }
+    if (!recorded_) {
+        message_ = "Record a clip first.";
+        return;
+    }
+    if (retryMount && !CardRecordings::mounted()) {
+        CardRecordings::mount();
+    }
+    const auto result = CardRecordings::save(recording_, recorded_, savedId_);
+    if (result == CardRecordings::Result::Ok) {
+        CardRecordings::Name name;
+        CardRecordings::fileName(savedId_, name);
+        message_ = "Recording saved to microSD.";
+        Serial.printf("Audio | Saved %s | %u samples\n", name, recorded_);
+    } else {
+        message_ = cardError(result);
+        Serial.printf("Audio | Save failed: %s\n", message_);
+    }
+}
+
+void AudioMenu::updateStorage()
+{
+    // Audio updates also run in the display's BUSY callback. SD must run
+    // only from the main loop, outside the display's SPI operations.
+    if (savePending_) {
+        saveRecording(false);
+    }
+}
+
+void AudioMenu::loadPage(unsigned anchor, bool newer)
+{
+    const auto result = CardRecordings::list(page_, anchor, newer);
+    selected_ = 0;
+    message_ = result == CardRecordings::Result::Ok ? "" : cardError(result);
+    redraw_ = true;
+}
+
+void AudioMenu::openLibrary(bool remount)
+{
+    if (state_ != State::Idle) {
+        return;
+    }
+    updateStorage();
+    browsing_ = true;
+    CardRecordings::mount(remount);
+    loadPage(CardRecordings::AfterLast, false);
+    CardRecordings::printStatus();
+}
+
+void AudioMenu::moveSelection(int step)
+{
+    if (state_ != State::Idle || !page_.count) {
+        return;
+    }
+    if (step < 0 && selected_ == 0) {
+        if (page_.newer) {
+            loadPage(page_.ids[0], true);
+            if (page_.count) {
+                selected_ = page_.count - 1;
+            }
+        }
+    } else if (step > 0 && selected_ + 1 == page_.count) {
+        if (page_.older) {
+            loadPage(page_.ids[page_.count - 1], false);
+        }
+    } else {
+        if (step < 0) {
+            --selected_;
+        } else {
+            ++selected_;
+        }
+        redraw_ = true;
+    }
+}
+
+void AudioMenu::playCardRecording()
+{
+    if (state_ == State::Playing) {
+        close();
+        return;
+    }
+    if (state_ != State::Idle || selected_ >= page_.count) {
+        return;
+    }
+    redraw_ = true;
+    if (!cardRecording_) {
+        cardRecording_ = static_cast<int16_t*>(ps_malloc(CaptureSamples * sizeof(int16_t)));
+        if (!cardRecording_) {
+            message_ = "Not enough PSRAM to play.";
+            return;
+        }
+    }
+    const unsigned id = page_.ids[selected_];
+    size_t count = 0;
+    const auto result = CardRecordings::load(id, cardRecording_, CaptureSamples, count);
+    if (result != CardRecordings::Result::Ok) {
+        message_ = cardError(result);
+        return;
+    }
+    CardRecordings::Name name;
+    CardRecordings::fileName(id, name);
+    Serial.printf("Audio | Loaded %s | %u samples\n", name, static_cast<unsigned>(count));
+    startPlayback(State::Playing, cardRecording_, count);
 }
 
 void AudioMenu::updateCapture()
@@ -184,7 +350,7 @@ void AudioMenu::updateCapture()
 void AudioMenu::updatePlayback()
 {
     const bool tone = state_ == State::Tone;
-    const unsigned total = tone ? ToneSamples : recorded_;
+    const unsigned total = playbackCount_;
     if (played_ == total) {
         if (millis() - lastTransfer_ >= DrainTimeMs) {
             finish(tone ? "Test tone complete." : "Playback complete.");
@@ -197,7 +363,7 @@ void AudioMenu::updatePlayback()
         const unsigned count = std::min(BlockSize, total - played_);
         for (unsigned i = 0; i < count; ++i) {
             const unsigned position = played_ + i;
-            const int sample = tone ? toneSample(position) : recording_[position];
+            const int sample = tone ? toneSample(position) : playback_[position];
             const int16_t scaled = sample * volume_ / 100;
             frames[i] = {scaled, scaled};
         }
@@ -228,19 +394,66 @@ void AudioMenu::update()
 
 void AudioMenu::handleKey(char key)
 {
+    if (browsing_) {
+        switch (key) {
+        case 'l':
+        case Keypad::Delete:
+            if (state_ == State::Idle) {
+                browsing_ = false;
+                message_ = "";
+                redraw_ = true;
+            } else {
+                close();
+            }
+            break;
+        case 'w': moveSelection(-1); break;
+        case 's': moveSelection(1); break;
+        case 'r': openLibrary(true); break;
+        case 'a': adjustVolume(-VolumeStep); break;
+        case 'd': adjustVolume(VolumeStep); break;
+        case 'p':
+        case Keypad::Enter: playCardRecording(); break;
+        }
+        return;
+    }
     switch (key) {
     case 'a': adjustVolume(-VolumeStep); break;
     case 'd': adjustVolume(VolumeStep); break;
+    case 'o': toggleOutput(); break;
     case 'r': record(); break;
-    case 'p': startPlayback(false); break;
-    case 'e': startPlayback(true); break;
+    case 'p': startPlayback(State::Playing, recording_, recorded_); break;
+    case 'e': startPlayback(State::Tone, nullptr, ToneSamples); break;
+    case 's': saveRecording(true); break;
+    case 'l': openLibrary(); break;
     case Keypad::Delete: close(); break;
     }
 }
 
 void AudioMenu::handleTap(int x, int y)
 {
-    if (Down.contains(x, y)) {
+    if (browsing_) {
+        if (Back.contains(x, y)) {
+            handleKey(Keypad::Delete);
+        } else if (state_ == State::Idle && Newer.contains(x, y) && page_.newer) {
+            loadPage(page_.ids[0], true);
+        } else if (state_ == State::Idle && Older.contains(x, y) && page_.older) {
+            loadPage(page_.ids[page_.count - 1], false);
+        } else if (Rescan.contains(x, y)) {
+            openLibrary(true);
+        } else {
+            for (unsigned i = 0; i < page_.count; ++i) {
+                if (recordingRow(i).contains(x, y) && (state_ == State::Idle || i == selected_)) {
+                    selected_ = i;
+                    playCardRecording();
+                    break;
+                }
+            }
+        }
+        return;
+    }
+    if (Output.contains(x, y)) {
+        handleKey('o');
+    } else if (Down.contains(x, y)) {
         handleKey('a');
     } else if (Up.contains(x, y)) {
         handleKey('d');
@@ -250,14 +463,53 @@ void AudioMenu::handleTap(int x, int y)
         handleKey('p');
     } else if (Tone.contains(x, y)) {
         handleKey('e');
+    } else if (Save.contains(x, y)) {
+        handleKey('s');
+    } else if (Browse.contains(x, y)) {
+        handleKey('l');
     }
+}
+
+void AudioMenu::drawLibrary(Adafruit_GFX& display) const
+{
+    display.setTextSize(1);
+    display.setCursor(12, 49);
+    display.print("Card recordings");
+    for (unsigned i = 0; i < page_.count; ++i) {
+        const auto row = recordingRow(i);
+        CardRecordings::Name name;
+        CardRecordings::fileName(page_.ids[i], name);
+        display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
+        if (i == selected_) {
+            display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
+        }
+        display.setCursor(row.x + 12, row.y + 9);
+        display.print(name);
+        display.setCursor(row.x + 179, row.y + 9);
+        display.print(state_ == State::Playing && i == selected_ ? "Stop" : "Play");
+    }
+    Ui::button(display, Back, "Back");
+    Ui::button(display, Rescan, "Rescan");
+    if (page_.newer) {
+        Ui::button(display, Newer, "Newer");
+    }
+    if (page_.older) {
+        Ui::button(display, Older, "Older");
+    }
+    display.setCursor(12, 284);
+    display.print(*message_ ? message_ : page_.count ? "" : "No recordings on card.");
+    display.setCursor(12, 305);
+    display.print("W/S Move  Enter Play  Del Back");
 }
 
 void AudioMenu::draw(Adafruit_GFX& display) const
 {
+    if (browsing_) {
+        drawLibrary(display);
+        return;
+    }
     display.setTextSize(1);
-    display.setCursor(12, 66);
-    display.print("Speaker volume");
+    Ui::button(display, Output, headphones_ ? "Headphones" : "Speaker");
     Ui::button(display, Down, "-");
     Ui::button(display, Up, "+");
     display.setCursor(165, 66);
@@ -265,27 +517,36 @@ void AudioMenu::draw(Adafruit_GFX& display) const
     Ui::button(display, Record, state_ == State::Recording ? "Stop recording" : "Record (10 s max)");
     Ui::button(display, Play, state_ == State::Playing ? "Stop playback" : "Play recording");
     Ui::button(display, Tone, state_ == State::Tone ? "Stop test tone" : "Test tone");
+    Ui::button(display, Save, savedId_ ? "Saved to SD" : "Save to SD");
+    Ui::button(display, Browse, "Card recordings");
 
-    display.setCursor(12, 249);
+    display.setCursor(12, 266);
     if (*message_) {
         display.print(message_);
     } else if (!codecDetected_) {
         display.print("ES8311 unavailable.");
     }
     if (recorded_ && state_ != State::Recording) {
-        display.setCursor(12, 264);
-        display.printf("Clip in RAM: %.1f s", static_cast<double>(recorded_) / AudioCodec::SampleRate);
+        display.setCursor(12, 279);
+        if (savedId_) {
+            CardRecordings::Name name;
+            CardRecordings::fileName(savedId_, name);
+            display.printf("%s  %.1f s", name, static_cast<double>(recorded_) / AudioCodec::SampleRate);
+        } else {
+            display.printf("Clip in RAM: %.1f s", static_cast<double>(recorded_) / AudioCodec::SampleRate);
+        }
     }
     display.setCursor(12, 291);
-    display.print("A/D Volume  R Record  P Play");
+    display.print("O Output  A/D Volume  R Rec  P Play");
     display.setCursor(12, 305);
-    display.print("E Tone  Del Stop  H Home");
+    display.print("E Tone  S Save  L Card  Del Stop");
 }
 
 void AudioMenu::printStatus() const
 {
-    Serial.printf("Audio | ES8311 %s | Volume: %u%% | Clip: %u samples\n",
-                  codecDetected_ ? "detected" : "unavailable", static_cast<unsigned>(volume_), recorded_);
+    Serial.printf("Audio | ES8311 %s | %s %u%% | Clip: %u samples\n",
+                  codecDetected_ ? "detected" : "unavailable",
+                  headphones_ ? "Headphones" : "Speaker", static_cast<unsigned>(volume_), recorded_);
 }
 
 bool AudioMenu::takeRedraw()

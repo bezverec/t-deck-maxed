@@ -101,14 +101,15 @@ bool detected()
            BoardIO::readRegister(Board::AudioAddress, CodecId + 1) == 0x11;
 }
 
-bool start(Direction direction)
+bool start(Direction direction, bool speaker)
 {
     if (i2sInstalled || !begin() ||
         !BoardIO::setExpanderOutput(Board::AudioRoute, false)) {
         return false;
     }
     if (!startI2s(direction) || !startCodec(direction) ||
-        (direction == Direction::Playback && !BoardIO::writeExpanderPin(Board::AudioAmplifier, true))) {
+        (direction == Direction::Playback && speaker &&
+         !BoardIO::writeExpanderPin(Board::AudioAmplifier, true))) {
         stop();
         return false;
     }

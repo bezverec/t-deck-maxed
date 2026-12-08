@@ -34,9 +34,15 @@ Over USB serial, send `p` to read the current settings and PWM duty values. Send
 
 ## Audio
 
-Open **Audio** from Home. Tap **Record** or press **R** to capture up to ten seconds with the built-in microphone. Tap **Stop recording** or press **R** again to stop early. Tap **Play recording** or press **P** to play the clip through the speaker. One clip stays in RAM until the next recording or a restart.
+Open **Audio** from Home. Tap **Record** or press **R** to capture up to ten seconds with the built-in microphone. Tap **Stop recording** or press **R** again to stop early. Tap **Play recording** or press **P** to play the current clip. One clip stays in RAM until the next recording or a restart.
 
-Use **−/+** or **A/D** to adjust the speaker volume. The firmware saves that setting as it changes. Tap **Test tone** or press **E** to check the speaker. **Del** stops an active recording or playback. Over USB serial, send `u` from Home to open Audio, `e` to play the tone there, or `x` to read audio status.
+Insert a FAT32 microSD card before powering on. When a card is mounted, the firmware automatically saves completed clips as `/recordings/REC00001.WAV`, `REC00002.WAV`, and so on. The files are 16 kHz, 16-bit mono PCM. Use **Save to SD** or **S** to retry saving the current RAM clip after a card or write error. The firmware preserves existing files and ignores incomplete temporary files.
+
+Open **Card recordings** or press **L** to browse the saved clips, newest first. Tap a clip or select it using **W/S** and **Enter** to play it. **Del** stops playback or returns to Audio. **Rescan** remounts the card and refreshes the list. When a card is unavailable, you can still record and play the current clip from RAM.
+
+Use **−/+** or **A/D** to adjust playback volume. The firmware saves that setting as it changes. Tap **Test tone** or press **E** to check the selected output. **Del** stops an active recording or playback. Over USB serial, send `u` from Home to open Audio, `e` to play the tone there, `x` to read audio status, or `y` to check the card.
+
+Tap **Speaker / Headphones** or press **O** while Audio is idle to select the output. **Headphones** plays through the audio jack with the internal speaker amplifier powered off. The output choice is saved. The jack's microphone contact is grounded on this board, so recording uses the built-in microphone.
 
 ## Touch buttons
 
@@ -69,7 +75,7 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 ## Roadmap
 
 1. Audio through the ES8311. The Audio app provides a speaker test, volume, and short recordings in RAM.
-2. microSD. Add a file browser and use the card for saved recordings and offline files.
+2. microSD. Audio saves and opens WAV clips on the card. A general file browser and offline files remain future work.
 3. Power and field testing. Add a lock screen with the clock and cached weather, with **W** to wake and unlock. Measure the battery cost of refreshing the clock while locked, and verify GPS and GPS time sync outdoors.
 4. Weather. Use a saved place or an optional GPS position to show current conditions and a short forecast. Keep the last successful forecast available offline and show when it was updated. [Open-Meteo Forecast API](https://open-meteo.com/en/docs) · [Geocoding API](https://open-meteo.com/en/docs/geocoding-api)
 5. Internet radio. Stream a short list of saved stations over Wi-Fi using the same volume and speaker controls.
