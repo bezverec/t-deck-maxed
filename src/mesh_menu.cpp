@@ -81,6 +81,7 @@ void MeshMenu::open(bool settings)
     draft_ = MeshRadio::settings();
     editor_ = Editor::None;
     changed_ = false;
+    details_ = false;
     row_ = first_ = 0;
     selected_ = 0;
     notice_ = "";
@@ -128,6 +129,15 @@ void MeshMenu::adjust(int direction)
     case Power: draft_.power = stepValue(draft_.power, step, PowerLevels); break;
     case Boost: setToggle(draft_.boosted); break;
     case Preview: setToggle(draft_.lockPreview); break;
+    case Antenna:
+        setToggle(draft_.externalAntenna);
+        notice_ = draft_.externalAntenna ? "Connect an external antenna" : "";
+        break;
+    case MqttFilter: setToggle(draft_.ignoreMqtt); break;
+    case RadioDetails:
+        details_ = redraw_ = true;
+        Serial.println("Mesh | Radio details opened");
+        return;
     }
     changed_ = redraw_ = true;
 }
@@ -171,6 +181,13 @@ void MeshMenu::finishEditor()
 bool MeshMenu::handleKey(Keypad::Key key, bool shifted)
 {
     const char ch = key.normal;
+    if (details_) {
+        if (ch == Keypad::Enter || ch == Keypad::Delete) {
+            details_ = false;
+            redraw_ = true;
+        }
+        return false;
+    }
     if (editing()) {
         const size_t length = strlen(text_);
         const size_t limit = editor_ == Editor::Name ? MeshPacket::MaxName :
@@ -221,6 +238,13 @@ bool MeshMenu::handleKey(Keypad::Key key, bool shifted)
 
 bool MeshMenu::handleTap(int x, int y)
 {
+    if (details_) {
+        if (SettingsBack.contains(x, y)) {
+            details_ = false;
+            redraw_ = true;
+        }
+        return false;
+    }
     if (editing()) {
         if (Back.contains(x, y)) {
             handleKey({Keypad::Delete, Keypad::Delete, Keypad::Delete}, true);
@@ -277,13 +301,14 @@ void MeshMenu::drawSettings(Adafruit_GFX& display) const
 {
     constexpr const char* Labels[] = {"LoRa radio", "Public channel", "Device name", "Short name", "Transmit",
                                       "Hop limit", "Min. TX gap", "Announce name", "TX power", "Boost RX gain",
-                                      "Lock preview"};
+                                      "Lock preview", "Antenna", "Ignore MQTT", "Radio details"};
     const String values[] = {draft_.enabled ? "On" : "Off", MeshRadio::channelName(draft_.preset),
                             draft_.name, draft_.shortName, draft_.transmit ? "On" : "Off",
                             String(draft_.hops), String(draft_.minSendSeconds) + " s",
                             draft_.announceMinutes ? String(draft_.announceMinutes) + " min" : "Off",
                             String(draft_.power) + " dBm", draft_.boosted ? "On" : "Off",
-                            draft_.lockPreview ? "Show" : "Hide"};
+                            draft_.lockPreview ? "Show" : "Hide", draft_.externalAntenna ? "Ext." : "Int.",
+                            draft_.ignoreMqtt ? "On" : "Off", "Open"};
     line(display, 12, 45, "EU_868   869.525 MHz");
     for (int slot = 0; slot < VisibleRows; ++slot) {
         const int index = first_ + slot;
@@ -294,7 +319,7 @@ void MeshMenu::drawSettings(Adafruit_GFX& display) const
         }
         const int y = row.y + 9;
         line(display, row.x + 11, y, Labels[index]);
-        if (index == Name || index == ShortName || index == Preset) {
+        if (index == Name || index == ShortName || index == Preset || index == RadioDetails) {
             line(display, row.x + 111, y, values[index].c_str(), 16);
         } else {
             Ui::button(display, reduceButton(row), "-");
@@ -342,10 +367,39 @@ void MeshMenu::drawInbox(Adafruit_GFX& display) const
     line(display, 12, 307, "W/S Browse  Enter Compose  I Info");
 }
 
+void MeshMenu::drawDetails(Adafruit_GFX& display) const
+{
+    const auto modem = MeshRadio::profile(draft_.preset);
+    const auto& active = MeshRadio::settings();
+    line(display, 12, 49, "EU_868 | public slot 1");
+    const bool pending = draft_.preset != active.preset || draft_.externalAntenna != active.externalAntenna ||
+                         draft_.power != active.power || draft_.boosted != active.boosted ||
+                         draft_.ignoreMqtt != active.ignoreMqtt || draft_.enabled != active.enabled;
+    line(display, 12, 64, pending ? "Preview of unsaved settings" : MeshRadio::status());
+    display.drawRoundRect(12, 82, 216, 139, 4, GxEPD_BLACK);
+    display.setCursor(21, 94);
+    display.printf("Profile   %s", MeshRadio::channelName(draft_.preset));
+    display.setCursor(21, 112);
+    display.printf("Frequency %.3f MHz", modem.frequencyMHz);
+    display.setCursor(21, 130);
+    display.printf("Radio     %.0f kHz  SF%u  4/%u", modem.bandwidthKHz, modem.spreadingFactor, modem.codingRate);
+    display.setCursor(21, 148);
+    display.printf("Sync word 0x%02X  Preamble %u", modem.syncWord, modem.preambleSymbols);
+    display.setCursor(21, 166);
+    display.printf("Antenna   %s", draft_.externalAntenna ? "External" : "Internal");
+    display.setCursor(21, 184);
+    display.printf("TX power  %u dBm  RX boost %s", draft_.power, draft_.boosted ? "On" : "Off");
+    display.setCursor(21, 202);
+    display.printf("MQTT traffic  %s", draft_.ignoreMqtt ? "Ignored" : "Allowed");
+    Ui::button(display, SettingsBack, "Back");
+}
+
 void MeshMenu::draw(Adafruit_GFX& display) const
 {
     display.setTextSize(1);
-    if (editing()) {
+    if (details_) {
+        drawDetails(display);
+    } else if (editing()) {
         drawEditor(display);
     } else if (settings_) {
         drawSettings(display);

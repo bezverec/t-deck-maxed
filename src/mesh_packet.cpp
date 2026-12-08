@@ -204,6 +204,7 @@ bool decode(uint8_t* frame, size_t length, const char* channel, uint32_t localNo
     packet = {};
     packet.from = readLe(frame + 4);
     packet.id = readLe(frame + 8);
+    packet.viaMqtt = (frame[12] & 0x10) != 0;
     if (packet.from < 4 || packet.from == localNode || packet.from == Broadcast ||
         (destination != Broadcast && destination != localNode) ||
         !crypt(frame + HeaderLength, length - HeaderLength, packet.from, packet.id)) {

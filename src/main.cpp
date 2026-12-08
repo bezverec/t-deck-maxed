@@ -16,6 +16,8 @@
 #include "board_pins.h"
 #include "calculator.h"
 #include "card_recordings.h"
+#include "contacts.h"
+#include "contacts_menu.h"
 #include "device_clock.h"
 #include "device_settings.h"
 #include "gps_status.h"
@@ -46,8 +48,9 @@ WeatherMenu weatherMenu;
 AudioMenu audio;
 Calculator calculator;
 MeshMenu meshMenu;
+ContactsMenu contactsMenu;
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
-                    Calculator, Mesh, MeshSettings, Locked };
+                    Calculator, Mesh, MeshSettings, Contacts, Locked };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 Screen screen = Screen::Home;
 int selectedApp = 0;
@@ -67,12 +70,12 @@ constexpr int HomeValueY = HomeClockTop + 3;
 constexpr int HomeValueTextSize = 3;
 constexpr int LockClockTop = 48;
 constexpr int LockClockHeight = 80;
-constexpr char FirmwareVersion[] = "v00.17.00";
+constexpr char FirmwareVersion[] = "v00.18.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
 constexpr Ui::Rect RefreshButton{12, 246, 216, 34};
 constexpr Screen Apps[] = {Screen::Wifi, Screen::Settings, Screen::Diagnostics, Screen::Radio,
-                           Screen::Recorder, Screen::Calculator, Screen::Mesh};
+                           Screen::Recorder, Screen::Calculator, Screen::Mesh, Screen::Contacts};
 constexpr int AppCount = sizeof(Apps) / sizeof(Apps[0]);
 constexpr int VisibleApps = 3;
 constexpr Ui::Rect PreviousApps{12, 216, 66, 31};
@@ -427,6 +430,7 @@ const char* screenName(Screen page)
     case Screen::Calculator: return "Calculator";
     case Screen::Mesh: return "Messages";
     case Screen::MeshSettings: return "LoRa settings";
+    case Screen::Contacts: return "Contacts";
     case Screen::Locked: return "Locked";
     }
     return "";
@@ -543,10 +547,11 @@ void drawHeader()
         display.drawRect(17, 19, 13, 9, GxEPD_BLACK);
         const bool compact = screen == Screen::Diagnostics || screen == Screen::Ntp ||
                              screen == Screen::WeatherPlace || screen == Screen::Radio ||
-                             screen == Screen::AudioSettings || screen == Screen::MeshSettings;
+                             screen == Screen::AudioSettings || screen == Screen::MeshSettings ||
+                             screen == Screen::Mesh;
         display.setTextSize(compact ? 1 : 2);
         display.setCursor(44, compact ? 16 : 12);
-        display.print(screenName(screen));
+        display.print(screen == Screen::Mesh ? "LoRa messages" : screenName(screen));
     }
     display.setTextSize(1);
     char battery[6];
@@ -620,6 +625,11 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawLine(x - 9, y + 13, x - 3, y + 8, GxEPD_BLACK);
         display.drawFastHLine(x - 9, y - 5, 18, GxEPD_BLACK);
         display.drawFastHLine(x - 9, y + 1, 13, GxEPD_BLACK);
+        break;
+    case Screen::Contacts:
+        display.drawRoundRect(x - 13, y - 13, 26, 26, 3, GxEPD_BLACK);
+        display.drawCircle(x, y - 5, 4, GxEPD_BLACK);
+        display.drawRoundRect(x - 7, y + 1, 15, 8, 3, GxEPD_BLACK);
         break;
     case Screen::Home:
     case Screen::Ntp:
@@ -842,6 +852,7 @@ void renderIfNeeded()
             case Screen::Calculator: calculator.draw(display); break;
             case Screen::Mesh:
             case Screen::MeshSettings: meshMenu.draw(display); break;
+            case Screen::Contacts: contactsMenu.draw(display); break;
             case Screen::Locked:
                 drawLockClock();
                 drawLockWeather();
@@ -1052,6 +1063,8 @@ void showScreen(Screen next, InputSource source)
                    next == Screen::Recorder ? AudioMenu::View::Recorder : AudioMenu::View::Settings);
     } else if (isMeshScreen(next)) {
         meshMenu.open(next == Screen::MeshSettings);
+    } else if (next == Screen::Contacts) {
+        contactsMenu.open();
     } else if (next == Screen::Diagnostics) {
         displayedGps = Gps::reading();
         lastGpsRefresh = millis();
@@ -1091,7 +1104,8 @@ bool editingText()
     return (screen == Screen::Wifi && wifi.page() == WifiMenu::Page::Password) ||
            (screen == Screen::Ntp && ntpMenu.editing()) ||
            (screen == Screen::WeatherPlace && weatherMenu.editing()) ||
-           (isMeshScreen(screen) && meshMenu.editing());
+           (isMeshScreen(screen) && meshMenu.editing()) ||
+           (screen == Screen::Contacts && contactsMenu.editing());
 }
 
 Screen settingsSubpage()
@@ -1159,6 +1173,12 @@ void handleKey(Keypad::Key key, InputSource source)
         }
         return;
     }
+    if (screen == Screen::Contacts) {
+        if (contactsMenu.handleKey(key, heldShiftKeys != 0)) {
+            showScreen(Screen::Home, source);
+        }
+        return;
+    }
     if (screen == Screen::Calculator) {
         char input = ch;
         if (source == InputSource::Keyboard) {
@@ -1189,6 +1209,8 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::Calculator, source);
         } else if (ch == 'k') {
             showScreen(Screen::Mesh, source);
+        } else if (ch == 'v') {
+            showScreen(Screen::Contacts, source);
         } else if (ch == 'l' && keypadReady) {
             showScreen(Screen::Locked, source);
         }
@@ -1304,6 +1326,7 @@ void handleTouch()
             showScreen(Screen::Settings, InputSource::Touch);
         }
         break;
+    case Screen::Contacts: contactsMenu.handleTap(touch.x, touch.y); break;
     case Screen::Diagnostics:
         if (RefreshButton.contains(touch.x, touch.y)) {
             refreshDiagnostics();
@@ -1347,6 +1370,13 @@ void pollInputs()
                 calculator.printStatus();
             } else if (ch > 0) {
                 handleKey({static_cast<char>(ch), 0, 0}, InputSource::Usb);
+            }
+        } else if (screen == Screen::Contacts) {
+            if (ch == '?' && !contactsMenu.editing()) {
+                contactsMenu.printStatus();
+            } else if (ch > 0) {
+                const char key = ch == 127 ? Keypad::Delete : static_cast<char>(contactsMenu.editing() ? raw : ch);
+                handleKey({key, key, key}, InputSource::Usb);
             }
         } else if (isMeshScreen(screen)) {
             if (ch == 'j' && !meshMenu.editing()) {
@@ -1407,7 +1437,7 @@ void pollInputs()
         } else if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Ntp ||
                    screen == Screen::WeatherPlace) {
             if (ch == 'h' || ch == 'g' || ch == 'd' || ch == 'u' || ch == 'm' || ch == 'c' || ch == 'w' || ch == 's' ||
-                ch == 'k' || ch == 'a' || ch == 'l' || ch == '\n' || ch == '\b' || ch == 127) {
+                ch == 'k' || ch == 'v' || ch == 'a' || ch == 'l' || ch == '\n' || ch == '\b' || ch == 127) {
                 handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
             }
         } else if (ch == 'h' || ch == 'g' || ch == 'd') {
@@ -1449,6 +1479,7 @@ void setup()
     settings.begin();
     DeviceClock::begin();
     audio.begin();
+    Contacts::begin();
     TouchInput::begin();
     startSharedSpi();
     CardRecordings::mount();
@@ -1522,6 +1553,9 @@ void loop()
         }
     }
     if (meshMenu.takeRedraw() && isMeshScreen(screen)) {
+        redraw = true;
+    }
+    if (contactsMenu.takeRedraw() && screen == Screen::Contacts) {
         redraw = true;
     }
     if (screen == Screen::Diagnostics) {

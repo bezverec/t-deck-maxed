@@ -17,6 +17,17 @@ struct Settings {
     uint8_t power = 14;
     uint8_t boosted = 0;
     uint8_t lockPreview = 1;
+    uint8_t externalAntenna = 0;
+    uint8_t ignoreMqtt = 0;
+};
+
+struct Profile {
+    float frequencyMHz;
+    float bandwidthKHz;
+    uint8_t spreadingFactor;
+    uint8_t codingRate;
+    uint8_t syncWord;
+    uint8_t preambleSymbols;
 };
 
 struct Message {
@@ -33,6 +44,7 @@ void update();
 const Settings& settings();
 bool save(const Settings& settings);
 const char* channelName(Preset preset);
+Profile profile(Preset preset);
 const char* status();
 void printStatus();
 unsigned messageCount();

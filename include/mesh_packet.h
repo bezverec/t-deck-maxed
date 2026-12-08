@@ -16,6 +16,7 @@ struct Received {
     uint32_t from;
     uint32_t id;
     Type type;
+    bool viaMqtt;
     char text[MaxFrame + 1];
     char shortName[MaxCallsign + 1];
 };

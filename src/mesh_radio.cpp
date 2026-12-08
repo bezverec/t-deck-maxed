@@ -21,7 +21,10 @@ constexpr uint8_t SenderCount = 24;
 constexpr uint32_t DuplicateLifetimeMs = 10 * 60000UL;
 constexpr uint32_t RetryMs = 15000;
 constexpr char Namespace[] = "tdeck-mesh";
-constexpr char SettingsKey[] = "settings-v1";
+constexpr char SettingsKey[] = "settings-v2";
+constexpr char LegacySettingsKey[] = "settings-v1";
+constexpr size_t LegacyFields = offsetof(Settings, externalAntenna);
+constexpr size_t LegacySize = (LegacyFields + alignof(Settings) - 1) / alignof(Settings) * alignof(Settings);
 
 Module module(Board::RadioCs, Board::RadioIrq, Board::RadioReset, Board::RadioBusy, SPI);
 SX1262 radio(&module);
@@ -111,7 +114,7 @@ void startRadio()
     stopRadio();
     triedStart = true;
     lastStart = millis();
-    if (!BoardIO::setExpanderOutput(Board::RadioAntenna, true) ||
+    if (!BoardIO::setExpanderOutput(Board::RadioAntenna, !config.externalAntenna) ||
         !BoardIO::setExpanderOutput(Board::RadioPower, true)) {
         error = RADIOLIB_ERR_UNKNOWN;
         ++changes;
@@ -120,8 +123,9 @@ void startRadio()
     powered = true;
     delay(10);
     // Board TCXO voltage, as in the vendor firmware.
-    error = radio.begin(FrequencyMHz, BandwidthKHz, config.preset == Preset::MediumFast ? 9 : 11,
-                        5, SyncWord, config.power, PreambleSymbols, 2.4f);
+    const auto modem = profile(config.preset);
+    error = radio.begin(modem.frequencyMHz, modem.bandwidthKHz, modem.spreadingFactor, modem.codingRate,
+                        modem.syncWord, config.power, modem.preambleSymbols, 2.4f);
     if (error == RADIOLIB_ERR_NONE) {
         error = radio.setRxBoostedGainMode(config.boosted);
     }
@@ -255,6 +259,7 @@ bool valid(const Settings& candidate)
     return nameLength && nameLength <= MeshPacket::MaxName && shortLength && shortLength <= MeshPacket::MaxCallsign &&
            (candidate.preset == Preset::MediumFast || candidate.preset == Preset::LongFast) &&
            candidate.enabled <= 1 && candidate.transmit <= 1 && candidate.boosted <= 1 &&
+           candidate.externalAntenna <= 1 && candidate.ignoreMqtt <= 1 &&
            candidate.lockPreview <= 1 && candidate.hops <= 7 && candidate.power >= 5 && candidate.power <= 20 &&
            candidate.minSendSeconds >= 30 && candidate.minSendSeconds <= 300 &&
            (candidate.announceMinutes == 0 || (candidate.announceMinutes >= 30 && candidate.announceMinutes <= 360));
@@ -264,11 +269,35 @@ void scheduleAnnouncement()
 {
     nextAnnouncement = millis() + config.announceMinutes * 60000UL;
 }
+
+bool load(Preferences& prefs, Settings& candidate)
+{
+    if (!prefs.begin(Namespace, true)) {
+        return false;
+    }
+    if (prefs.isKey(SettingsKey)) {
+        return prefs.getBytesLength(SettingsKey) == sizeof(candidate) &&
+               prefs.getBytes(SettingsKey, &candidate, sizeof(candidate)) == sizeof(candidate);
+    }
+    uint8_t legacy[LegacySize];
+    if (prefs.getBytesLength(LegacySettingsKey) == LegacySize &&
+        prefs.getBytes(LegacySettingsKey, legacy, sizeof(legacy)) == sizeof(legacy)) {
+        memcpy(&candidate, legacy, LegacyFields);
+        return true;
+    }
+    return false;
+}
 }
 
 const char* channelName(Preset preset)
 {
     return preset == Preset::MediumFast ? "MediumFast" : "LongFast";
+}
+
+Profile profile(Preset preset)
+{
+    return {FrequencyMHz, BandwidthKHz, static_cast<uint8_t>(preset == Preset::MediumFast ? 9 : 11),
+            5, SyncWord, PreambleSymbols};
 }
 
 void begin()
@@ -293,8 +322,7 @@ void begin()
     }
     Preferences prefs;
     Settings candidate{};
-    if (prefs.begin(Namespace, true) && prefs.getBytesLength(SettingsKey) == sizeof(candidate) &&
-        prefs.getBytes(SettingsKey, &candidate, sizeof(candidate)) == sizeof(candidate) && valid(candidate)) {
+    if (load(prefs, candidate) && valid(candidate)) {
         config = candidate;
     }
     pinMode(Board::RadioIrq, INPUT);
@@ -318,7 +346,8 @@ bool save(const Settings& candidate)
         return false;
     }
     const bool reconfigure = config.enabled != candidate.enabled || config.preset != candidate.preset ||
-                             config.power != candidate.power || config.boosted != candidate.boosted;
+                             config.power != candidate.power || config.boosted != candidate.boosted ||
+                             config.externalAntenna != candidate.externalAntenna;
     const bool reschedule = config.announceMinutes != candidate.announceMinutes ||
                             config.transmit != candidate.transmit || config.enabled != candidate.enabled;
     config = candidate;
@@ -380,7 +409,8 @@ void poll()
     }
     ++rxFrames;
     MeshPacket::Received packet{};
-    if (MeshPacket::decode(frame, length, channelName(config.preset), localNode, packet)) {
+    if (MeshPacket::decode(frame, length, channelName(config.preset), localNode, packet) &&
+        !(config.ignoreMqtt && packet.viaMqtt)) {
         accept(packet, rssi);
     }
 }
@@ -438,6 +468,11 @@ void printStatus()
     Serial.printf("Mesh | Frames %lu | RX errors %lu | Inbox %u | Sent %lu | Radio code %d\n",
                   static_cast<unsigned long>(rxFrames), static_cast<unsigned long>(crcErrors), messages,
                   static_cast<unsigned long>(sent), error);
+    const auto modem = profile(config.preset);
+    Serial.printf("Mesh profile | BW %.0f kHz | SF %u | CR 4/%u | Sync 0x%02x | Preamble %u | Antenna %s | MQTT %s\n",
+                  modem.bandwidthKHz, modem.spreadingFactor, modem.codingRate, modem.syncWord,
+                  modem.preambleSymbols, config.externalAntenna ? "external" : "internal",
+                  config.ignoreMqtt ? "ignored" : "allowed");
 }
 
 unsigned messageCount()

@@ -14,7 +14,7 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Calculator**, and **Messages** three at a time. Use **W/S** to move through the list and **Enter** to open the selection. On the touch screen, use **Prev** and **Next** to scroll, then tap an app. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field.
+Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Calculator**, **Messages**, and **Contacts** three at a time. Use **W/S** to move through the list and **Enter** to open the selection. On the touch screen, use **Prev** and **Next** to scroll, then tap an app. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field.
 
 Tap **Lock** on Home or press **L** to lock the device. The e-paper shows the local clock, date, cached weather, and selected lock mode. Both lights turn off. Press **W** to unlock and return Home.
 
@@ -70,13 +70,21 @@ Open **Settings → Audio** to adjust the saved volume, choose **Speaker / Headp
 
 **Messages** on Home (shortcut **K**) receives public Meshtastic text over the SX1262. Use **W/S** to browse the last 12 received messages in RAM. The newest message is also shown on the Normal lock screen if **Lock preview** is enabled. Received Czech characters are shown without accents on the built-in font.
 
-The default public profile is **EU_868**, **MediumFast**, **869.525 MHz** (automatic slot or explicit slot 1), with the standard public key `AQ==`. **LongFast** is available for networks using that preset. Both profiles use the built-in antenna. [Meshtastic radio settings](https://meshtastic.org/docs/overview/radio-settings/) · [Channel settings](https://meshtastic.org/docs/configuration/radio/channels/)
+The default public profile is **EU_868**, **MediumFast**, **869.525 MHz** (automatic slot or explicit slot 1), with the standard public key `AQ==`. **LongFast** is available for networks using that preset. [Meshtastic radio settings](https://meshtastic.org/docs/overview/radio-settings/) · [Channel settings](https://meshtastic.org/docs/configuration/radio/channels/)
 
 Open **Settings → LoRa** to set the long and short device names, switch the radio or transmission on/off, and adjust the outgoing hop limit, minimum send gap, name announcement interval, transmit power, receiver gain, and lock preview. Leave with **Save/Back**, **Del**, or **H** to apply and save.
+
+The built-in antenna is selected by default. Choose **Antenna → Ext.** when an external 868 MHz antenna is attached. **Ignore MQTT** hides public packets marked as having passed through an MQTT gateway. **Radio details** shows the region, slot, frequency, bandwidth, spreading factor, coding rate, sync word, preamble, and antenna.
 
 Transmission starts disabled. With it enabled, use **New message** or **Enter** to compose a public broadcast, then **Enter** to send. **Announce name** or **I** sends your device names. Automatic name announcements are off by default. Both kinds of transmission use the configured minimum send gap (60 seconds by default), a channel check, and an airtime limit. The default hop limit is 2. This client receives and originates public messages and node names. It does not forward other nodes' packets or implement private channels, PKI messages, or a phone connection.
 
 USB serial `j` shows the radio state and counters, including when locked in **Normal**. It does not log the message text.
+
+## Contacts
+
+Open **Contacts** from Home or press **V**. The device stores up to 48 contacts in internal flash without using a SIM or network. Choose **New contact** or press **N**. Type the name, press **Enter** to move to the number, and press **Enter** again to save. The number field maps the keyboard's number symbols directly. In names, use **Shift** for capital letters and **Sym** to add or cycle a Czech accent on the last letter.
+
+Use **F** to search by name or number. Name search ignores case and Czech accents. Number search ignores common formatting and recognizes Czech local numbers with or without the `+420` prefix. **Enter** keeps the filter and returns to list navigation. Use **W/S** and **Enter** to open a result, **E** to edit it, or **D** to open the delete confirmation.
 
 ## Calculator
 
@@ -125,5 +133,5 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
    - Snake. Build our own grid-based game for the thumb keyboard, with a paced mode and redraws limited to the changed cells where possible.
    - Falling blocks (Tetris-inspired). Build our own puzzle game with an original set of pieces and scoring. Try a turn-based mode where each move or rotation also advances the fall by one row.
 7. LoRa and cellular. Public Meshtastic messages are available on the SX1262. Test A7682E registration, SMS, calls, and data with a SIM.
-   - Contacts. Store names and phone numbers on the device. Add, edit, delete, and search contacts without a SIM.
-   - Phone. Dial a contact or enter a number with the touchscreen or hardware keyboard. Show call status and offer controls to answer, decline, and end calls.
+   - Phone. Use the local contacts to show the caller's name. Add calling by contact or number and verify answer, decline, and hang-up.
+   - Messages. Keep one Home entry and separate LoRa and SMS inboxes once the modem supports SMS. Use the selected inbox to choose the transport for new messages.
