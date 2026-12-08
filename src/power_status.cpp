@@ -5,6 +5,8 @@
 
 namespace {
 constexpr uint8_t BatteryVoltage = 0x08;
+constexpr uint8_t RemainingCapacity = 0x10;
+constexpr uint8_t AverageCurrent = 0x14;
 constexpr uint8_t StateOfCharge = 0x2C;
 constexpr uint8_t ChargerStatus = 0x0B;
 constexpr uint8_t InputPowerGood = 1U << 2;
@@ -33,6 +35,15 @@ PowerStatus readPowerStatus()
     // Reject invalid cell measurements, including a zero reading from an unpowered pack.
     if (voltage >= 2500 && voltage <= 4600 && percent >= 0 && percent <= 100) {
         power.batteryPercent = percent;
+        const int remaining = BoardIO::readRegister(Board::FuelGaugeAddress, RemainingCapacity, 2);
+        const int current = BoardIO::readRegister(Board::FuelGaugeAddress, AverageCurrent, 2);
+        if (remaining >= 0 && remaining < UINT16_MAX) {
+            power.remainingMah = remaining;
+        }
+        if (current >= 0) {
+            power.averageCurrentMa = static_cast<int16_t>(current);
+            power.currentKnown = true;
+        }
     }
 
     const uint8_t chargerAddresses[] = {Board::Sy6970Address, Board::Bq25896Address};

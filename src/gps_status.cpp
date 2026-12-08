@@ -234,12 +234,37 @@ void begin()
     // Keep incoming reports queued during e-paper refreshes.
     Serial2.setRxBufferSize(4096);
     Serial2.begin(baud, SERIAL_8N1, Board::GpsRx, Board::GpsTx);
+    current = {State::Starting, 0, 0, 0};
     lastReport = millis();
+}
+
+bool suspend()
+{
+    if (current.state == State::Suspended) {
+        return true;
+    }
+    if (!BoardIO::setExpanderOutput(Board::GpsPower, false)) {
+        return false;
+    }
+    Serial2.end();
+    pinMode(Board::GpsRx, INPUT);
+    pinMode(Board::GpsTx, INPUT);
+    length = 0;
+    gpsUtc = 0;
+    current = {State::Suspended, 0, 0, 0};
+    return true;
+}
+
+void resume()
+{
+    if (current.state == State::Suspended) {
+        begin();
+    }
 }
 
 void update()
 {
-    if (current.state == State::PowerFailed) {
+    if (current.state == State::PowerFailed || current.state == State::Suspended) {
         return;
     }
     for (int pending = Serial2.available(); pending > 0; --pending) {
@@ -277,6 +302,7 @@ const char* label(State state)
     case State::NoData: return "No GPS data";
     case State::Acquiring: return "Acquiring fix";
     case State::Fixed: return "Fix acquired";
+    case State::Suspended: return "Paused while locked";
     case State::PowerFailed: return "Power control failed";
     }
     return "";

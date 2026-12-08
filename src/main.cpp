@@ -5,14 +5,17 @@
 #include <SPI.h>
 #include <Wire.h>
 #include <driver/gpio.h>
+#include <driver/rtc_io.h>
 #include <esp_sleep.h>
 #include <esp_timer.h>
 #include <soc/usb_serial_jtag_reg.h>
 #include <soc/usb_serial_jtag_struct.h>
+#include <soc/rtc_cntl_reg.h>
 
 #include "audio_menu.h"
 #include "board_io.h"
 #include "board_pins.h"
+#include "calculator.h"
 #include "card_recordings.h"
 #include "device_clock.h"
 #include "device_settings.h"
@@ -44,14 +47,16 @@ DeviceSettings settings;
 NtpMenu ntpMenu;
 WeatherMenu weatherMenu;
 AudioMenu audio;
-enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, Audio, Locked };
+Calculator calculator;
+enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, Audio, Calculator, Locked };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 Screen screen = Screen::Home;
 int selectedApp = 0;
+int firstApp = 0;
 bool fullRedraw = true;
 bool redraw = true;
 bool headerRedraw = true;
-bool clockRedraw = false;
+bool readoutRedraw = false;
 uint8_t partialRefreshes = 0;
 uint32_t lastDraw = 0;
 WifiMenu::Page displayedPage = WifiMenu::Page::Scanning;
@@ -63,12 +68,16 @@ constexpr int HomeValueY = HomeClockTop + 3;
 constexpr int HomeValueTextSize = 3;
 constexpr int LockClockTop = 48;
 constexpr int LockClockHeight = 80;
-constexpr char FirmwareVersion[] = "v00.14.00";
+constexpr char FirmwareVersion[] = "v00.15.03";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
 constexpr Ui::Rect RefreshButton{12, 246, 216, 34};
-constexpr Screen Apps[] = {Screen::Wifi, Screen::Settings, Screen::Diagnostics, Screen::Audio};
+constexpr Screen Apps[] = {Screen::Wifi, Screen::Settings, Screen::Diagnostics, Screen::Audio, Screen::Calculator};
 constexpr int AppCount = sizeof(Apps) / sizeof(Apps[0]);
+constexpr int VisibleApps = 3;
+constexpr Ui::Rect PreviousApps{12, 216, 66, 31};
+constexpr Ui::Rect NextApps{162, 216, 66, 31};
+constexpr auto KeypadWakePin = static_cast<gpio_num_t>(Board::KeypadInterrupt);
 constexpr int BezelButtonCount = 3;
 constexpr uint32_t PowerReadIntervalMs = 5000;
 constexpr uint32_t GpsRefreshIntervalMs = 5000;
@@ -97,19 +106,27 @@ struct LockSleepStatus {
     uint32_t timerWakes = 0;
     uint32_t keypadWakes = 0;
     uint32_t rejected = 0;
+    uint32_t rejectCause = 0;
     int64_t sleptUs = 0;
     esp_err_t error = ESP_OK;
     bool wokeOnW = false;
+    bool gpsPaused = false;
+    bool modemSupplyOff = false;
+    bool sampledOnBattery = false;
+    int batteryCurrentMa = 0;
+    int remainingMah = -1;
 };
 LockSleepStatus lockSleep;
 
 struct AtReply {
     bool ok = false;
+    bool acknowledged = false;
     String value;
     String error;
 };
 
-AtReply queryModem(const char* command, uint32_t timeoutMs, const char* prefix = nullptr)
+AtReply queryModem(const char* command, uint32_t timeoutMs, const char* prefix = nullptr,
+                   bool waitForShutdown = false)
 {
     AtReply reply;
     String line;
@@ -139,7 +156,11 @@ AtReply queryModem(const char* command, uint32_t timeoutMs, const char* prefix =
         }
         if (!overflow && line.length()) {
             line.trim();
-            if (line == "OK") {
+            reply.acknowledged |= line == "OK";
+            const bool complete = waitForShutdown ?
+                line == "POWERD DOWN" || line == "POWERED DOWN" ||
+                line == "POWER DOWN" || line == "NORMAL POWER DOWN" : line == "OK";
+            if (complete) {
                 reply.ok = true;
                 break;
             }
@@ -155,8 +176,9 @@ AtReply queryModem(const char* command, uint32_t timeoutMs, const char* prefix =
         line = "";
         overflow = false;
     }
-    Serial.printf("%s -> %s %s\n", command,
-                  reply.ok ? "OK" : (reply.error.length() ? reply.error.c_str() : "timeout"),
+    const char* response = reply.ok ? "OK" : !reply.error.isEmpty() ? reply.error.c_str() :
+                           reply.acknowledged ? "OK (no shutdown report)" : "timeout";
+    Serial.printf("%s -> %s %s\n", command, response,
                   reply.ok ? reply.value.c_str() : "");
     return reply;
 }
@@ -164,6 +186,7 @@ AtReply queryModem(const char* command, uint32_t timeoutMs, const char* prefix =
 bool probeModem()
 {
     if (!modemRailEnabled) {
+        Serial1.begin(115200, SERIAL_8N1, Board::ModemRx, Board::ModemTx);
         modemRailEnabled = BoardIO::setExpanderOutput(Board::ModemPowerKey, false) &&
                            BoardIO::setExpanderOutput(Board::ModemPower, true);
         if (!modemRailEnabled) {
@@ -185,12 +208,43 @@ bool probeModem()
         return false;
     }
     delay(500);
-    for (int attempt = 0; attempt < 5; ++attempt) {
+    for (int attempt = 0; attempt < 9; ++attempt) {
         if (queryModem("AT", 1000).ok) {
             return true;
         }
     }
     return false;
+}
+
+void shutdownModem()
+{
+    const AtReply shutdown = queryModem("AT+CPOF", 9000, nullptr, true);
+    bool stopped = shutdown.ok;
+    if (!stopped && shutdown.acknowledged && shutdown.error.isEmpty()) {
+        // Some modem revisions acknowledge shutdown without sending a final
+        // report. Allow the full shutdown window, then check twice for UART activity.
+        stopped = true;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const auto response = queryModem("AT", 1000);
+            if (response.ok || !response.error.isEmpty()) {
+                stopped = false;
+                break;
+            }
+        }
+    }
+    if (!stopped) {
+        Serial.println("Modem | Shutdown confirmation unavailable");
+        return;
+    }
+    if (!BoardIO::writeExpanderPin(Board::ModemPower, false)) {
+        Serial.println("Modem | Supply control failed");
+        return;
+    }
+    modemRailEnabled = false;
+    Serial1.end();
+    pinMode(Board::ModemRx, INPUT);
+    pinMode(Board::ModemTx, INPUT);
+    Serial.println("Modem | Supply disabled");
 }
 
 const char* lteRegistration(int code)
@@ -209,11 +263,11 @@ const char* lteRegistration(int code)
     }
 }
 
-void checkModem(Status& status)
+bool checkModem(Status& status)
 {
     if (!probeModem()) {
         status.modem = modemRailEnabled ? "No AT reply" : "Power control failed";
-        return;
+        return false;
     }
     status.modem = "AT OK";
 
@@ -226,12 +280,12 @@ void checkModem(Status& status)
                            error == "+CME ERROR: SIM NOT INSERTED";
         status.sim = noSim ? "Not inserted" : "Unavailable";
         status.lte = noSim ? "SIM required" : "SIM status unavailable";
-        return;
+        return true;
     }
     status.sim = sim.value;
     if (sim.value != "READY") {
         status.lte = "Waiting for SIM";
-        return;
+        return true;
     }
 
     const AtReply network = queryModem("AT+CEREG?", 9000, "+CEREG:");
@@ -239,9 +293,10 @@ void checkModem(Status& status)
     int registration;
     if (network.ok && sscanf(network.value.c_str(), "%d , %d", &mode, &registration) == 2) {
         status.lte = lteRegistration(registration);
-        return;
+        return true;
     }
     status.lte = "Registration unavailable";
+    return true;
 }
 
 void startSharedSpi()
@@ -386,6 +441,7 @@ const char* screenName(Screen page)
     case Screen::Ntp: return "NTP servers";
     case Screen::WeatherPlace: return "Weather place";
     case Screen::Audio: return "Audio";
+    case Screen::Calculator: return "Calculator";
     case Screen::Locked: return "Locked";
     }
     return "";
@@ -547,6 +603,15 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawLine(x + 9, y - 9, x + 15, y, GxEPD_BLACK);
         display.drawLine(x + 15, y, x + 9, y + 9, GxEPD_BLACK);
         break;
+    case Screen::Calculator:
+        display.drawRoundRect(x - 11, y - 14, 22, 28, 3, GxEPD_BLACK);
+        display.drawRect(x - 7, y - 10, 14, 5, GxEPD_BLACK);
+        for (int row = 0; row < 2; ++row) {
+            for (int column = 0; column < 3; ++column) {
+                display.fillRect(x - 7 + column * 5, y - 1 + row * 6, 3, 3, GxEPD_BLACK);
+            }
+        }
+        break;
     case Screen::Home:
     case Screen::Ntp:
     case Screen::WeatherPlace:
@@ -654,8 +719,9 @@ void drawLockWeather()
 
 void drawHome()
 {
-    for (int i = 0; i < AppCount; ++i) {
-        const Ui::Rect card = appCard(i);
+    for (int row = 0; row < VisibleApps; ++row) {
+        const int i = firstApp + row;
+        const Ui::Rect card = appCard(row);
         display.drawRoundRect(card.x, card.y, card.width, card.height, 5, GxEPD_BLACK);
         if (i == selectedApp) {
             display.drawRoundRect(card.x + 3, card.y + 3, card.width - 6, card.height - 6,
@@ -666,17 +732,35 @@ void drawHome()
         display.setCursor(card.x + 53, card.y + (card.height - 16) / 2);
         display.print(screenName(Apps[i]));
     }
+    if (firstApp > 0) {
+        Ui::button(display, PreviousApps, "< Prev");
+    }
+    if (firstApp + VisibleApps < AppCount) {
+        Ui::button(display, NextApps, "Next >");
+    }
+    char position[20];
+    snprintf(position, sizeof(position), "%d-%d / %d", firstApp + 1, firstApp + VisibleApps, AppCount);
+    drawCenteredText(228, 1, position);
     drawHomeClock();
-    drawLine(305, keypadReady ? "W/S Move   Enter Open" : "Tap an icon to open");
+    drawLine(305, keypadReady ? "W/S Browse   Enter Open" : "Tap an app to open");
 }
 
 void drawDiagnostics()
 {
     display.setTextSize(1);
     drawLine(53, "A7682E: " + diagnostics.modem);
-    drawLine(70, "SIM: " + diagnostics.sim);
-    drawLine(87, "LTE: " + diagnostics.lte);
-    drawLine(112, "LoRa: " + diagnostics.lora);
+    drawLine(68, "SIM: " + diagnostics.sim);
+    drawLine(83, "LTE: " + diagnostics.lte);
+    drawLine(98, "LoRa: " + diagnostics.lora);
+    if (power.currentKnown) {
+        display.setCursor(12, 116);
+        display.printf("Battery avg: %+d mA", power.averageCurrentMa);
+        if (power.remainingMah >= 0) {
+            display.printf("  %d mAh", power.remainingMah);
+        }
+    } else {
+        drawLine(116, "Battery gauge unavailable");
+    }
     display.drawFastHLine(12, 135, display.width() - 24, GxEPD_BLACK);
     drawLine(149, String("GPS: ") + Gps::label(displayedGps.state));
     if (displayedGps.state == Gps::State::Acquiring || displayedGps.state == Gps::State::Fixed) {
@@ -699,23 +783,24 @@ void drawDiagnostics()
 void renderIfNeeded()
 {
     const bool locked = screen == Screen::Locked;
-    const bool drawClock = clockRedraw;
-    if ((!redraw && !headerRedraw && !drawClock) || (!fullRedraw && millis() - lastDraw < 90)) {
+    const bool drawReadout = readoutRedraw;
+    if ((!redraw && !headerRedraw && !drawReadout) || (!fullRedraw && millis() - lastDraw < 90)) {
         return;
     }
 
     const bool wholeScreen = fullRedraw || partialRefreshes >= 12;
-    const bool drawScreenBody = wholeScreen || redraw || (drawClock && headerRedraw);
+    const bool drawScreenBody = wholeScreen || redraw || (drawReadout && headerRedraw);
     const bool drawScreenHeader = wholeScreen || headerRedraw;
     if (wholeScreen) {
         display.setFullWindow();
         partialRefreshes = 0;
     } else {
-        const int clockTop = locked ? LockClockTop : HomeClockTop;
-        const int clockHeight = locked ? LockClockHeight : HomeClockHeight;
-        const int top = drawScreenHeader ? 0 : (drawScreenBody ? HeaderHeight : clockTop);
+        const bool computing = screen == Screen::Calculator;
+        const int readoutTop = computing ? Calculator::ReadoutTop : locked ? LockClockTop : HomeClockTop;
+        const int readoutHeight = computing ? Calculator::ReadoutHeight : locked ? LockClockHeight : HomeClockHeight;
+        const int top = drawScreenHeader ? 0 : (drawScreenBody ? HeaderHeight : readoutTop);
         const int bottom = drawScreenBody ? display.height() :
-                           drawClock ? clockTop + clockHeight : HeaderHeight;
+                           drawReadout ? readoutTop + readoutHeight : HeaderHeight;
         display.setPartialWindow(0, top, display.width(), bottom - top);
         ++partialRefreshes;
     }
@@ -734,6 +819,7 @@ void renderIfNeeded()
             case Screen::Ntp: ntpMenu.draw(display); break;
             case Screen::WeatherPlace: weatherMenu.draw(display); break;
             case Screen::Audio: audio.draw(display); break;
+            case Screen::Calculator: calculator.draw(display); break;
             case Screen::Locked:
                 drawLockClock();
                 drawLockWeather();
@@ -741,9 +827,11 @@ void renderIfNeeded()
                 drawCenteredText(302, 1, "Space Lights   Space+L Hold");
                 break;
             }
-        } else if (drawClock) {
+        } else if (drawReadout) {
             if (locked) {
                 drawLockClock();
+            } else if (screen == Screen::Calculator) {
+                calculator.drawReadout(display);
             } else {
                 drawHomeClock();
             }
@@ -758,7 +846,7 @@ void renderIfNeeded()
     fullRedraw = false;
     redraw = false;
     headerRedraw = false;
-    clockRedraw = false;
+    readoutRedraw = false;
 }
 
 void updateClockDisplay(bool force = false)
@@ -770,7 +858,7 @@ void updateClockDisplay(bool force = false)
     const auto clock = DeviceClock::reading();
     const bool sourceChanged = clock.source != displayedClock.source;
     if (screen == Screen::Home || screen == Screen::Locked) {
-        clockRedraw |= sourceChanged || strcmp(clock.time, displayedClock.time) != 0 ||
+        readoutRedraw |= sourceChanged || strcmp(clock.time, displayedClock.time) != 0 ||
                        strcmp(clock.date, displayedClock.date) != 0 ||
                        strcmp(clock.zone, displayedClock.zone) != 0;
     } else if (screen == Screen::Diagnostics) {
@@ -796,9 +884,13 @@ void updateGpsDiagnostics()
 void refreshDiagnostics()
 {
     Status status;
-    checkModem(status);
+    const bool modemResponded = checkModem(status);
     status.lora = checkLoRa();
+    if (modemResponded) {
+        shutdownModem();
+    }
     diagnostics = status;
+    updateStatusBar(true);
     Serial.printf("Diagnostics | A7682E: %s | LTE: %s | LoRa: %s | Keypad: %s | Display: %dx%d\n",
                   status.modem.c_str(), status.lte.c_str(), status.lora.c_str(),
                   keypadReady ? "OK" : "unavailable", display.width(), display.height());
@@ -823,16 +915,26 @@ void printLockSleepStatus()
                   static_cast<unsigned long long>(lockSleep.sleptUs / 1000),
                   lockSleep.wokeOnW ? "yes" : "no", esp_err_to_name(lockSleep.error));
     const int interrupt = keypadReady ? keypad.readRegister(TCA8418_REG_INT_STAT) : 0;
-    Serial.printf("Keypad wake | Armed: %s | INT: %s (status 0x%02x) | Sleep rejected: %lu\n",
+    Serial.printf("Keypad wake | Armed: %s | INT: %s (status 0x%02x) | Sleep rejected: %lu | Cause: 0x%lx\n",
                   keypadWakeReady ? "yes" : "no",
                   digitalRead(Board::KeypadInterrupt) == HIGH ? "high" : "low", interrupt,
-                  static_cast<unsigned long>(lockSleep.rejected));
+                  static_cast<unsigned long>(lockSleep.rejected),
+                  static_cast<unsigned long>(lockSleep.rejectCause));
+    Serial.printf("Lock power | GPS paused: %s | Modem supply: %s\n",
+                  lockSleep.gpsPaused ? "yes" : "no", lockSleep.modemSupplyOff ? "off" : "on");
+    if (lockSleep.sampledOnBattery) {
+        Serial.printf("Lock battery | Average: %+d mA", lockSleep.batteryCurrentMa);
+        if (lockSleep.remainingMah >= 0) {
+            Serial.printf(" | Remaining: %d mAh", lockSleep.remainingMah);
+        }
+        Serial.println();
+    }
 }
 
 void sleepWhileLocked()
 {
     if (screen != Screen::Locked || !keypadWakeReady || sleepFailed ||
-        redraw || headerRedraw || clockRedraw || Weather::downloading()) {
+        redraw || headerRedraw || readoutRedraw || Weather::downloading()) {
         return;
     }
     if (!wifiSuspended) {
@@ -863,17 +965,31 @@ void sleepWhileLocked()
             usbDetached = true;
         }
         const int64_t started = esp_timer_get_time();
+        rtc_gpio_pullup_en(KeypadWakePin);
+        rtc_gpio_pulldown_dis(KeypadWakePin);
         result = esp_light_sleep_start();
+        const int64_t sleptUs = esp_timer_get_time() - started;
+        rtc_gpio_deinit(KeypadWakePin);
+        pinMode(Board::KeypadInterrupt, INPUT_PULLUP);
         if (result == ESP_OK) {
-            lockSleep.sleptUs += esp_timer_get_time() - started;
+            lockSleep.sleptUs += sleptUs;
             pendingWakeCause = esp_sleep_get_wakeup_cause();
             lockSleep.timerWakes += pendingWakeCause == ESP_SLEEP_WAKEUP_TIMER;
-            lockSleep.keypadWakes += pendingWakeCause == ESP_SLEEP_WAKEUP_GPIO;
+            lockSleep.keypadWakes += pendingWakeCause == ESP_SLEEP_WAKEUP_EXT0;
+            if (sleptUs >= 15000000) {
+                const auto sample = readPowerStatus();
+                if (sample.charge == ChargeState::Battery && sample.currentKnown && sample.averageCurrentMa < 0) {
+                    lockSleep.sampledOnBattery = true;
+                    lockSleep.batteryCurrentMa = sample.averageCurrentMa;
+                    lockSleep.remainingMah = sample.remainingMah;
+                }
+            }
             return;
         }
     }
     if (result == ESP_ERR_SLEEP_REJECT) {
         ++lockSleep.rejected;
+        lockSleep.rejectCause = REG_GET_FIELD(RTC_CNTL_SLP_REJECT_CAUSE_REG, RTC_CNTL_REJECT_CAUSE);
     } else {
         lockSleep.error = result;
         sleepFailed = true;
@@ -909,6 +1025,7 @@ void showScreen(Screen next, InputSource source)
     } else if (next == Screen::Diagnostics) {
         displayedGps = Gps::reading();
         lastGpsRefresh = millis();
+        updateStatusBar(true);
     }
     if (screen == Screen::Locked || next == Screen::Locked) {
         settings.stopLightPreview();
@@ -916,8 +1033,11 @@ void showScreen(Screen next, InputSource source)
     }
     if (next == Screen::Locked) {
         lockSleep = {};
+        lockSleep.gpsPaused = Gps::suspend();
+        lockSleep.modemSupplyOff = !modemRailEnabled;
         sleepFailed = false;
     } else if (screen == Screen::Locked) {
+        Gps::resume();
         restoreUsbSerial();
         if (wifiSuspended) {
             wifiSuspended = false;
@@ -926,7 +1046,7 @@ void showScreen(Screen next, InputSource source)
         }
     }
     screen = next;
-    clockRedraw = false;
+    readoutRedraw = false;
     updateClockDisplay(true);
     fullRedraw = redraw = true;
     const char* sources[] = {"keyboard", "touch", "bezel", "USB"};
@@ -956,7 +1076,7 @@ void handleKey(Keypad::Key key, InputSource source)
     if (screen == Screen::Locked) {
         if (ch == 'w') {
             lockSleep.wokeOnW = source == InputSource::Keyboard &&
-                                 pendingWakeCause == ESP_SLEEP_WAKEUP_GPIO;
+                                 pendingWakeCause == ESP_SLEEP_WAKEUP_EXT0;
             showScreen(Screen::Home, source);
         }
         return;
@@ -981,21 +1101,32 @@ void handleKey(Keypad::Key key, InputSource source)
         audio.handleKey(ch);
         return;
     }
+    if (screen == Screen::Calculator) {
+        char input = ch;
+        if (source == InputSource::Keyboard) {
+            input = ch == Keypad::Delete && heldShiftKeys ? 'c' : key.symbol;
+        }
+        readoutRedraw |= calculator.handleKey(input);
+        return;
+    }
     if (screen == Screen::Home) {
         if (ch == Keypad::Enter) {
             showScreen(Apps[selectedApp], source);
-        } else if (ch == 'w' && selectedApp > 0) {
-            --selectedApp;
-            redraw = true;
-        } else if (ch == 's' && selectedApp + 1 < AppCount) {
-            ++selectedApp;
-            redraw = true;
+        } else if (ch == 'w' || ch == 's') {
+            const int next = constrain(selectedApp + (ch == 's' ? 1 : -1), 0, AppCount - 1);
+            if (next != selectedApp) {
+                selectedApp = next;
+                firstApp = constrain(firstApp, selectedApp - VisibleApps + 1, selectedApp);
+                redraw = true;
+            }
         } else if (ch == 'g') {
             showScreen(Screen::Settings, source);
         } else if (ch == 'd') {
             showScreen(Screen::Diagnostics, source);
         } else if (ch == 'u') {
             showScreen(Screen::Audio, source);
+        } else if (ch == 'c') {
+            showScreen(Screen::Calculator, source);
         } else if (ch == 'l' && keypadReady) {
             showScreen(Screen::Locked, source);
         }
@@ -1060,8 +1191,21 @@ void handleTouch()
             showScreen(Screen::Locked, InputSource::Touch);
             break;
         }
-        for (int i = 0; i < AppCount; ++i) {
-            if (appCard(i).contains(touch.x, touch.y)) {
+        if (PreviousApps.contains(touch.x, touch.y) && firstApp > 0) {
+            --firstApp;
+            selectedApp = min(selectedApp, firstApp + VisibleApps - 1);
+            redraw = true;
+            break;
+        }
+        if (NextApps.contains(touch.x, touch.y) && firstApp + VisibleApps < AppCount) {
+            ++firstApp;
+            selectedApp = max(selectedApp, firstApp);
+            redraw = true;
+            break;
+        }
+        for (int row = 0; row < VisibleApps; ++row) {
+            if (appCard(row).contains(touch.x, touch.y)) {
+                const int i = firstApp + row;
                 selectedApp = i;
                 showScreen(Apps[i], InputSource::Touch);
                 break;
@@ -1086,6 +1230,7 @@ void handleTouch()
         }
         break;
     case Screen::Audio: audio.handleTap(touch.x, touch.y); break;
+    case Screen::Calculator: readoutRedraw |= calculator.handleTap(touch.x, touch.y); break;
     case Screen::Diagnostics:
         if (RefreshButton.contains(touch.x, touch.y)) {
             refreshDiagnostics();
@@ -1123,7 +1268,13 @@ void pollInputs()
     pendingWakeCause = ESP_SLEEP_WAKEUP_UNDEFINED;
     while (Serial.available()) {
         const int ch = tolower(Serial.read());
-        if ((screen == Screen::Ntp && ntpMenu.editing()) ||
+        if (screen == Screen::Calculator) {
+            if (ch == '?') {
+                calculator.printStatus();
+            } else if (ch > 0) {
+                handleKey({static_cast<char>(ch), 0, 0}, InputSource::Usb);
+            }
+        } else if ((screen == Screen::Ntp && ntpMenu.editing()) ||
             (screen == Screen::WeatherPlace && weatherMenu.editing())) {
             if (ch > 0) {
                 handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
@@ -1167,9 +1318,16 @@ void pollInputs()
         } else if (ch == 'b') {
             updateStatusBar(true);
             printStatusBar();
+            if (power.currentKnown) {
+                Serial.printf("Battery gauge | Average: %+d mA", power.averageCurrentMa);
+                if (power.remainingMah >= 0) {
+                    Serial.printf(" | Remaining: %d mAh", power.remainingMah);
+                }
+                Serial.println();
+            }
         } else if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Ntp ||
                    screen == Screen::WeatherPlace) {
-            if (ch == 'h' || ch == 'g' || ch == 'd' || ch == 'u' || ch == 'w' || ch == 's' ||
+            if (ch == 'h' || ch == 'g' || ch == 'd' || ch == 'u' || ch == 'c' || ch == 'w' || ch == 's' ||
                 ch == 'a' || ch == 'l' || ch == '\n' || ch == '\b' || ch == 127) {
                 handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
             }
@@ -1186,7 +1344,6 @@ void setup()
 {
     Serial.begin(115200);
     Serial.setTxTimeoutMs(0);
-    Serial1.begin(115200, SERIAL_8N1, Board::ModemRx, Board::ModemTx);
     Wire.begin(Board::I2cSda, Board::I2cScl);
     Gps::begin();
     BoardIO::setExpanderOutput(Board::KeypadReset, true);
@@ -1201,10 +1358,9 @@ void setup()
         keypadWakeReady = config >= 0 &&
                           BoardIO::writeRegister(Board::KeypadAddress, TCA8418_REG_CFG,
                                                  config | TCA8418_REG_CFG_KE_IEN) &&
-                          gpio_wakeup_enable(static_cast<gpio_num_t>(Board::KeypadInterrupt),
-                                             GPIO_INTR_LOW_LEVEL) == ESP_OK &&
+                          esp_sleep_enable_ext0_wakeup(KeypadWakePin, 0) == ESP_OK &&
                           esp_sleep_pd_config(ESP_PD_DOMAIN_CPU, ESP_PD_OPTION_ON) == ESP_OK &&
-                          esp_sleep_enable_gpio_wakeup() == ESP_OK;
+                          esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON) == ESP_OK;
         if (!keypadWakeReady) {
             Serial.println("Lock sleep: keypad wake unavailable.");
         }
@@ -1253,7 +1409,7 @@ void loop()
     const bool weatherChanged = Weather::update(screen != Screen::Locked && wifi.page() == WifiMenu::Page::Connected);
     if (weatherChanged) {
         if (screen == Screen::Home) {
-            clockRedraw = true;
+            readoutRedraw = true;
         } else if (screen == Screen::Locked) {
             redraw = true;
         }

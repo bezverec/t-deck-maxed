@@ -14,13 +14,15 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Tap **Wi-Fi**, **Settings**, **Diagnostics**, or **Audio** to open it. With the keyboard, use **W** and **S** to move the selection and **Enter** to open it. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field.
+Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Audio**, and **Calculator** three at a time. Use **W/S** to move through the list and **Enter** to open the selection. On the touch screen, use **Prev** and **Next** to scroll, then tap an app. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field.
 
 Tap **Lock** on Home or press **L** to lock the device. The e-paper shows the local clock, date, cached weather, and status bar. In normal use both lights turn off, and the ESP32-S3 enters light sleep between clock updates and key events. Press **W** to unlock and return Home. Touch and bezel buttons have no effect while locked.
 
 Press **Space** to light the screen and keyboard for ten seconds. Press it again to end the preview early. Hold **Space** and press **L** to keep both lights on until you repeat the shortcut or turn off the device. These shortcuts work while locked and use temporary brightness when a saved light level is zero. The processor stays awake while the shortcut is keeping the lights on. Space and L retain their normal text-entry behavior in the Wi-Fi and NTP editors.
 
 Wi-Fi pauses during light sleep. After unlocking, a previously connected device tries its saved network again. USB serial `l` can start the lock, and the USB port disconnects while the processor sleeps. Reopen the serial monitor after pressing **W**. Send `z` to see the last lock session's timer wakes, keypad wakes, and sleep duration. `W wake: yes` confirms that the W press was processed after a GPIO wake.
+
+The GPS receiver powers down while locked and starts acquiring again after unlocking. The clock keeps running from its last synchronization. After its diagnostic check, the modem shuts down before the firmware disconnects its supply. **Diagnostics** and USB serial `b` show the battery gauge's average signed current and remaining capacity. For a battery-only lock measurement, disconnect USB, leave the device locked for about two minutes, press **W**, and reconnect USB. Send `z` for the latest battery sample collected after a sleep interval.
 
 ## Weather
 
@@ -62,6 +64,10 @@ Tap **Speaker / Headphones** or press **O** while Audio is idle to select the ou
 
 Open **Internet radio** or press **M** in Audio once Wi-Fi is connected. Tap a station or select it with **W/S** and **Enter**. The built-in list plays the Czech Radio MP3 streams for Radiožurnál, Dvojka, Vltava, and Jazz. Use **−/+** or **A/D** to change the shared volume during playback. Tap the active station or press **Del** to stop. Tap **Back** to return to Audio. Playback also stops when leaving Audio. The same radio keys work over USB serial.
 
+## Calculator
+
+Open **Calculator** or press **C** from Home. Use the touch buttons or the number and operator symbols printed on the keyboard. The calculator works offline and supports decimals, parentheses, and the four basic operations. Press **Enter** to calculate, **Del** to erase a character, and **Shift + Del** to clear. Press an operator after a result to continue with that value. Over USB serial, send `c` from Home to open it, then use an expression followed by `=` and `?` to read the result.
+
 ## Touch buttons
 
 The three buttons below the display open **Wi-Fi**, **Settings**, and **Diagnostics** using controller key IDs 1, 2, and 3. Leaving Settings with a touch button saves its values. USB serial reports the ID of each button press.
@@ -95,6 +101,8 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 1. Audio through the ES8311. The Audio app provides a speaker test, volume, and short recordings in RAM.
 2. microSD. Audio saves and opens WAV clips on the card. A general file browser and offline files remain future work.
 3. Power and field testing. Measure battery use while locked and verify GPS and GPS time sync outdoors.
+   - Plan the locked power policy alongside incoming LoRa messages and cellular calls. In normal mode, keep the LoRa receiver listening and the cellular modem registered when those services are enabled. Verify on hardware that a LoRa receive interrupt and the modem's ring indication can wake the ESP32 and deliver an alert while the keypad stays locked. Keep the processor awake for an enabled service until that wake path passes testing.
+   - Add an optional power-saving mode that can suspend reception to extend standby time. Show which incoming services are paused before enabling the mode and on the lock screen.
 4. Weather. The lock screen shows cached current conditions and a three-day forecast for a city found by name, a preset city, or GPS location. [Open-Meteo Forecast API](https://open-meteo.com/en/docs) · [Geocoding API](https://open-meteo.com/en/docs/geocoding-api)
 5. Internet radio. Audio streams four built-in Czech Radio stations over Wi-Fi using the shared volume and output controls.
 6. Games and experiments.

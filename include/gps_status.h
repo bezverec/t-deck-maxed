@@ -4,7 +4,7 @@
 #include <time.h>
 
 namespace Gps {
-enum class State { Starting, NoData, Acquiring, Fixed, PowerFailed };
+enum class State { Starting, NoData, Acquiring, Fixed, Suspended, PowerFailed };
 
 struct Reading {
     State state;
@@ -14,6 +14,8 @@ struct Reading {
 };
 
 void begin();
+bool suspend();
+void resume();
 void update();
 Reading reading();
 time_t utcNow();
