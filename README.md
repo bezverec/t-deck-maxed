@@ -83,3 +83,5 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
    - Web. Try a paginated text reader with links.
    - Doom. Evaluate an ESP32-S3 engine port against the e-paper refresh speed.
 7. LoRa and cellular. Add LoRa send and receive with a second radio, then test A7682E registration, SMS, calls, and data with a SIM.
+   - Contacts. Store names and phone numbers on the device. Add, edit, delete, and search contacts without a SIM.
+   - Phone. Dial a contact or enter a number with the touchscreen or hardware keyboard. Show call status and offer controls to answer, decline, and end calls.
