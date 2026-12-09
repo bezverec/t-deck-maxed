@@ -78,12 +78,14 @@ PhoneMenu phoneMenu(phoneHistory);
 SmsMenu smsMenu;
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
                     Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
-                    ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, Sms, PowerOff, Clock, Locked, Notifications };
+                    ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, Sms, PowerOff, Clock, Locked, Notifications,
+                    Messages };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 enum class PowerOffChoice { Cancel, Confirm, Shutdown };
 Screen screen = Screen::Home;
 Screen simPinBack = Screen::Diagnostics;
 Screen phoneBack = Screen::Home;
+Screen selectedInbox = Screen::Sms;
 PowerOffChoice powerOffChoice = PowerOffChoice::Cancel;
 int selectedApp = 0;
 bool fullRedraw = true;
@@ -104,10 +106,11 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.38.00";
+constexpr char FirmwareVersion[] = "v00.39.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{86, 0, 34, 35}, {120, 0, 34, 35}, {154, 0, 34, 35}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh};
+constexpr std::array<Screen, 2> MessageInboxes{{Screen::Sms, Screen::Mesh}};
 std::array<unsigned, 3> displayedNotifications{};
 constexpr Ui::Rect RefreshButton{12, 246, 68, 34};
 constexpr Ui::Rect NetworkTestsButton{86, 246, 68, 34};
@@ -793,6 +796,9 @@ void updateStatusBar(bool readPowerNow = false)
         phoneHistory.missedCount(), smsMenu.unreadCount(), MeshRadio::unreadCount()
     };
     if (notifications != displayedNotifications) {
+        if (screen == Screen::Messages) {
+            redraw |= notifications[1] != displayedNotifications[1] || notifications[2] != displayedNotifications[2];
+        }
         displayedNotifications = notifications;
         headerRedraw = true;
     }
@@ -862,7 +868,8 @@ const char* screenName(Screen page)
     case Screen::Files: return "Files";
     case Screen::Radio: return "Internet Radio";
     case Screen::Calculator: return "Calculator";
-    case Screen::Mesh: return "Messages";
+    case Screen::Messages: return "Messages";
+    case Screen::Mesh: return "LoRa messages";
     case Screen::MeshSettings: return "LoRa settings";
     case Screen::Contacts: return "Contacts";
     case Screen::About: return "About";
@@ -882,12 +889,11 @@ Screen appScreen(Home::App app)
     case Home::App::Settings: return Screen::Settings;
     case Home::App::Diagnostics: return Screen::Diagnostics;
     case Home::App::Phone: return Screen::Phone;
-    case Home::App::Sms: return Screen::Sms;
     case Home::App::Radio: return Screen::Radio;
     case Home::App::Recorder: return Screen::Recorder;
     case Home::App::Files: return Screen::Files;
     case Home::App::Calculator: return Screen::Calculator;
-    case Home::App::Mesh: return Screen::Mesh;
+    case Home::App::Messages: return Screen::Messages;
     case Home::App::Contacts: return Screen::Contacts;
     case Home::App::About: return Screen::About;
     case Home::App::Clock: return Screen::Clock;
@@ -997,6 +1003,11 @@ bool showingCallOverlay()
     return screen != Screen::Phone && phoneMenu.busy();
 }
 
+bool isMessageInbox(Screen page)
+{
+    return page == Screen::Sms || page == Screen::Mesh;
+}
+
 void drawNotification(unsigned slot, unsigned count)
 {
     if (!count) return;
@@ -1073,9 +1084,15 @@ void drawHeader()
     } else {
         display.drawRoundRect(HomeButton.x, HomeButton.y, HomeButton.width,
                               HomeButton.height, 3, GxEPD_BLACK);
-        display.drawTriangle(15, 19, 23, 12, 31, 19, GxEPD_BLACK);
-        display.drawRect(17, 19, 13, 9, GxEPD_BLACK);
-        const char* title = screen == Screen::Mesh ? "LoRa messages" : screenName(screen);
+        if (isMessageInbox(screen)) {
+            display.drawLine(18, 19, 24, 13, GxEPD_BLACK);
+            display.drawLine(18, 19, 24, 25, GxEPD_BLACK);
+            display.drawFastHLine(18, 19, 12, GxEPD_BLACK);
+        } else {
+            display.drawTriangle(15, 19, 23, 12, 31, 19, GxEPD_BLACK);
+            display.drawRect(17, 19, 13, 9, GxEPD_BLACK);
+        }
+        const char* title = screenName(screen);
         const bool compact = strlen(title) > 12;
         display.setTextSize(compact ? 1 : 2);
         display.setCursor(44, compact ? 22 : 18);
@@ -1132,7 +1149,7 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawFastHLine(x - 5, y + 8, 11, GxEPD_BLACK);
         display.fillCircle(x, y + 11, 1, GxEPD_BLACK);
         break;
-    case Screen::Sms:
+    case Screen::Messages:
         display.drawRoundRect(x - 15, y - 11, 31, 21, 3, GxEPD_BLACK);
         display.drawLine(x - 9, y + 9, x - 12, y + 15, GxEPD_BLACK);
         display.drawLine(x - 12, y + 15, x - 2, y + 9, GxEPD_BLACK);
@@ -1169,12 +1186,19 @@ void drawAppIcon(Screen app, int x, int y)
             }
         }
         break;
+    case Screen::Sms:
+        display.drawRoundRect(x - 15, y - 10, 31, 21, 2, GxEPD_BLACK);
+        display.drawLine(x - 13, y - 8, x, y + 2, GxEPD_BLACK);
+        display.drawLine(x, y + 2, x + 13, y - 8, GxEPD_BLACK);
+        break;
     case Screen::Mesh:
-        display.drawRoundRect(x - 15, y - 11, 30, 19, 3, GxEPD_BLACK);
-        display.drawLine(x - 9, y + 8, x - 9, y + 13, GxEPD_BLACK);
-        display.drawLine(x - 9, y + 13, x - 3, y + 8, GxEPD_BLACK);
-        display.drawFastHLine(x - 9, y - 5, 18, GxEPD_BLACK);
-        display.drawFastHLine(x - 9, y + 1, 13, GxEPD_BLACK);
+        display.fillCircle(x, y - 7, 2, GxEPD_BLACK);
+        display.drawLine(x, y - 5, x - 8, y + 12, GxEPD_BLACK);
+        display.drawLine(x, y - 5, x + 8, y + 12, GxEPD_BLACK);
+        display.drawFastHLine(x - 5, y + 5, 11, GxEPD_BLACK);
+        display.drawFastHLine(x - 11, y + 12, 23, GxEPD_BLACK);
+        display.drawLine(x - 8, y - 12, x - 11, y - 3, GxEPD_BLACK);
+        display.drawLine(x + 8, y - 12, x + 11, y - 3, GxEPD_BLACK);
         break;
     case Screen::Contacts:
         display.drawRoundRect(x - 13, y - 13, 26, 26, 3, GxEPD_BLACK);
@@ -1359,6 +1383,41 @@ void drawHome()
     drawLine(305, keypadReady ? "W/S Browse   Enter Open" : "Tap an app to open");
 }
 
+Ui::Rect inboxCard(unsigned index)
+{
+    return {12, 58 + 76 * static_cast<int>(index), 216, 64};
+}
+
+void drawMessages()
+{
+    const unsigned counts[] = {smsMenu.unreadCount(), MeshRadio::unreadCount()};
+    for (unsigned i = 0; i < MessageInboxes.size(); ++i) {
+        const Screen inbox = MessageInboxes[i];
+        const Ui::Rect card = inboxCard(i);
+        display.drawRoundRect(card.x, card.y, card.width, card.height, 5, GxEPD_BLACK);
+        if (inbox == selectedInbox) {
+            display.drawRoundRect(card.x + 3, card.y + 3, card.width - 6, card.height - 6, 3, GxEPD_BLACK);
+        }
+        drawAppIcon(inbox, card.x + 27, card.y + card.height / 2);
+        display.setTextSize(2);
+        display.setCursor(card.x + 53, card.y + 13);
+        display.print(inbox == Screen::Sms ? "SMS" : "LoRa");
+        display.setTextSize(1);
+        display.setCursor(card.x + 53, card.y + 39);
+        display.printf("%u unread", counts[i]);
+    }
+    if (keypadReady) {
+        drawLine(293, "W/S Select   Enter Open");
+        drawLine(306, "J SMS   K LoRa   Del Home");
+    }
+}
+
+void printMessagesStatus()
+{
+    Serial.printf("Messages | SMS unread: %u | LoRa unread: %u | Selected: %s\n",
+                  smsMenu.unreadCount(), MeshRadio::unreadCount(), selectedInbox == Screen::Sms ? "SMS" : "LoRa");
+}
+
 void drawDiagnostics()
 {
     display.setTextSize(1);
@@ -1490,6 +1549,7 @@ void renderIfNeeded()
         } else if (drawScreenBody) {
             switch (screen) {
             case Screen::Home: drawHome(); break;
+            case Screen::Messages: drawMessages(); break;
             case Screen::Wifi: wifi.draw(display); break;
             case Screen::Diagnostics: drawDiagnostics(); break;
             case Screen::NetworkDiagnostics: networkDiagnostics.draw(display); break;
@@ -1963,6 +2023,7 @@ void showScreen(Screen next, InputSource source)
         }
     }
     screen = next;
+    if (isMessageInbox(screen)) selectedInbox = screen;
     readoutRedraw = false;
     updateClockDisplay(true);
     fullRedraw = redraw = true;
@@ -2447,7 +2508,7 @@ void handleSmsAction(SmsMenu::Action action, InputSource source)
 {
     switch (action) {
     case SmsMenu::Action::None: return;
-    case SmsMenu::Action::Back: showScreen(Screen::Home, source); return;
+    case SmsMenu::Action::Back: showScreen(Screen::Messages, source); return;
     case SmsMenu::Action::Contacts: showScreen(Screen::Contacts, source); return;
     case SmsMenu::Action::Unlock: showScreen(Screen::SimPin, source); return;
     case SmsMenu::Action::Refresh: smsRefreshPending = true; return;
@@ -2642,6 +2703,18 @@ void handleKey(Keypad::Key key, InputSource source)
         handleSmsAction(smsMenu.handleKey(key, heldShiftKeys != 0), source);
         return;
     }
+    if (screen == Screen::Messages) {
+        if (ch == Keypad::Delete || ch == 27) {
+            showScreen(Screen::Home, source);
+        } else if (ch == 'j' || ch == 'k' || ch == Keypad::Enter) {
+            showScreen(ch == 'j' ? Screen::Sms : ch == 'k' ? Screen::Mesh : selectedInbox, source);
+        } else if (ch == 'w' || ch == 's') {
+            const Screen next = ch == 'w' ? Screen::Sms : Screen::Mesh;
+            redraw |= selectedInbox != next;
+            selectedInbox = next;
+        }
+        return;
+    }
     if (isAudioScreen(screen)) {
         if (audio.handleKey(ch)) {
             showScreen(audioBackScreen(), source);
@@ -2656,7 +2729,7 @@ void handleKey(Keypad::Key key, InputSource source)
     }
     if (isMeshScreen(screen)) {
         if (meshMenu.handleKey(key, heldShiftKeys != 0)) {
-            showScreen(screen == Screen::MeshSettings ? Screen::Settings : Screen::Home, source);
+            showScreen(screen == Screen::MeshSettings ? Screen::Settings : Screen::Messages, source);
         }
         return;
     }
@@ -2702,7 +2775,7 @@ void handleKey(Keypad::Key key, InputSource source)
         } else if (ch == 'c') {
             showScreen(Screen::Calculator, source);
         } else if (ch == 'k') {
-            showScreen(Screen::Mesh, source);
+            showScreen(Screen::Messages, source);
         } else if (ch == 'v') {
             showScreen(Screen::Contacts, source);
         } else if (ch == 'y') {
@@ -2757,6 +2830,15 @@ void handleKey(Keypad::Key key, InputSource source)
     }
 }
 
+void handleInboxBack(InputSource source)
+{
+    if (screen == Screen::Sms) {
+        handleSmsAction(smsMenu.handleKey({27, 0, 0}, false), source);
+    } else if (meshMenu.handleKey({Keypad::Delete, 0, 0}, true)) {
+        showScreen(Screen::Messages, source);
+    }
+}
+
 void handleBezelBack()
 {
     constexpr auto source = InputSource::Bezel;
@@ -2770,7 +2852,9 @@ void handleBezelBack()
         } else {
             showScreen(Screen::Home, source);
         }
-    } else if ((screen == Screen::Phone && !phoneMenu.busy()) || screen == Screen::Sms) {
+    } else if (isMessageInbox(screen)) {
+        handleInboxBack(source);
+    } else if (screen == Screen::Phone && !phoneMenu.busy()) {
         handleKey({27, 0, 0}, source);
     } else if (screen == Screen::Calculator) {
         showScreen(Screen::Home, source);
@@ -2814,10 +2898,19 @@ void handleTouch()
         return;
     }
     if (screen != Screen::Home && HomeButton.contains(touch.x, touch.y)) {
-        showScreen(Screen::Home, InputSource::Touch);
+        if (isMessageInbox(screen)) handleInboxBack(InputSource::Touch);
+        else showScreen(Screen::Home, InputSource::Touch);
         return;
     }
     switch (screen) {
+    case Screen::Messages:
+        for (unsigned i = 0; i < MessageInboxes.size(); ++i) {
+            if (inboxCard(i).contains(touch.x, touch.y)) {
+                showScreen(MessageInboxes[i], InputSource::Touch);
+                break;
+            }
+        }
+        break;
     case Screen::Home: {
         for (unsigned i = 0; i < displayedNotifications.size(); ++i) {
             if (!displayedNotifications[i] || !NotificationSlots[i].contains(touch.x, touch.y)) continue;
@@ -2893,7 +2986,7 @@ void handleTouch()
     case Screen::Mesh:
     case Screen::MeshSettings:
         if (meshMenu.handleTap(touch.x, touch.y)) {
-            showScreen(Screen::Settings, InputSource::Touch);
+            showScreen(screen == Screen::MeshSettings ? Screen::Settings : Screen::Messages, InputSource::Touch);
         }
         break;
     case Screen::Contacts:
@@ -2989,6 +3082,9 @@ void pollInputs()
         } else if (screen == Screen::Phone) {
             if (ch == '?') phoneMenu.printStatus();
             else handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
+        } else if (screen == Screen::Messages) {
+            if (ch == '?') printMessagesStatus();
+            else if (ch > 0) handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
         } else if (screen == Screen::Sms) {
             if (ch == '?' && !smsMenu.editing()) smsMenu.printStatus();
             else {

@@ -20,7 +20,7 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, **Web**, **Power off**, **Phone**, and **SMS** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. In **Messages**, **Q/P** browses newer or older LoRa messages. Both keys work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
+Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, **Web**, **Power off**, **Phone**, and **Clock** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. **Q/P** work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
 
 Open **Settings → Tile order** to rearrange the Home tiles. Tap a row and use **Up/Down**, or select it with **W/S** and move it with **A/D**. Use **Prev/Next** or **Q/P** to browse the rest of the list. **Save** or **Enter** applies the order and keeps it across restarts. **Default** restores the original order in the editor. Save to apply it, or use **Cancel** or **Del** to discard changes.
 
@@ -100,9 +100,13 @@ Open **Internet Radio** from Home or press **M**. With Wi-Fi connected, tap a st
 
 Open **Settings → Audio** to adjust the saved volume, choose **Speaker / Headphones**, or play a **Test tone**. The keyboard shortcuts on this page are **A/D** for volume, **O** for output, and **E** for the test tone. Recorder and Internet Radio use the same preferences. USB serial `x` shows the audio status.
 
+## Messages
+
+Open **Messages** from Home or press **K**. The **SMS** and **LoRa** cards each show their unread count. Tap a card or use **W/S** and **Enter** to open it. **J** goes directly to SMS from Home or Messages. In either inbox, tap the back arrow or press **Del** to return to Messages. USB serial `?` reports both counts from the Messages screen.
+
 ## LoRa messages
 
-**Messages** on Home (shortcut **K**) receives Meshtastic text over the SX1262. Use **W/S** to browse the last 12 received messages in RAM. The newest public message is also shown on the Normal lock screen if **Lock preview** is enabled. Common emoji appear as monochrome icons, and received reactions are labeled **Reaction**. In the composer, tap **Emoji** or press **Sym**, then choose an icon by touch or with **A/D** and **Enter**. Received Czech characters are shown without accents on the built-in font. [Meshtastic message format](https://github.com/meshtastic/protobufs/blob/master/meshtastic/mesh.proto)
+Open **Messages → LoRa** to read Meshtastic text received over the SX1262. Use **W/S** or **Q/P** to browse the last 12 received messages in RAM. The newest public message is also shown on the Normal lock screen if **Lock preview** is enabled. Common emoji appear as monochrome icons, and received reactions are labeled **Reaction**. In the composer, tap **Emoji** or press **Sym**, then choose an icon by touch or with **A/D** and **Enter**. Received Czech characters are shown without accents on the built-in font. [Meshtastic message format](https://github.com/meshtastic/protobufs/blob/master/meshtastic/mesh.proto)
 
 The default public profile is **EU_868**, **MediumFast**, **869.525 MHz** (automatic slot or explicit slot 1), with the standard public key `AQ==`. Additional presets are **ShortFast**, **ShortSlow**, **MediumSlow**, **LongFast**, **LongMod**, and **LongSlow**. **Frequency slot** supports **Auto** and the valid numbered slots for the selected preset. Match both the preset and frequency slot to the other node. [Meshtastic radio settings](https://meshtastic.org/docs/overview/radio-settings/) · [Channel settings](https://meshtastic.org/docs/configuration/radio/channels/)
 
@@ -136,7 +140,7 @@ Incoming calls appear over the current screen while the modem is active, includi
 
 ## SMS
 
-Open **SMS** from Home or press the physical **J** key. Unlock the SIM when prompted. The inbox displays up to 24 recent messages stored by the modem or SIM and updates when the active modem signals a new message. A dot marks each unread message. Tap the message or select it with **W/S** and **Enter** to read it and update the notification count. **Refresh** reloads the inbox and preserves unread status. The reader combines received GSM and UCS-2 SMS parts into one entry, shows gaps when a part is missing, and offers **Prev/Next** or **Q/P** to page through the text when it spans more than one screen.
+Open **Messages → SMS** or press the physical **J** key from Home. Unlock the SIM when prompted. The inbox displays up to 24 recent messages stored by the modem or SIM and updates when the active modem signals a new message. A dot marks each unread message. Tap the message or select it with **W/S** and **Enter** to read it and update the notification count. **Refresh** reloads the inbox and preserves unread status. The reader combines received GSM and UCS-2 SMS parts into one entry, shows gaps when a part is missing, and offers **Prev/Next** or **Q/P** to page through the text when it spans more than one screen.
 
 Choose **New** or press **N**. Type the recipient's number or use **Sym** to choose a recipient from Contacts. **Reply** fills the sender's number when it is dialable. Type the message on the physical keyboard. **Alt** switches to symbols, **Sym** adds a Czech accent, and **Shift + Enter** inserts a line break. A single outgoing UCS-2 message supports up to 70 characters. **Review** opens a confirmation screen before **Send** submits the message to the modem. USB status shows counts and send results without printing message bodies or phone numbers.
 
@@ -208,4 +212,3 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
    - Falling blocks (Tetris-inspired). Build our own puzzle game with an original set of pieces and scoring. Try a turn-based mode where each move or rotation also advances the fall by one row.
 7. LoRa and cellular. Public Meshtastic messages are available on the SX1262. Test A7682E registration, SMS, calls, and data with a SIM.
    - Phone. Use the local contacts to show the caller's name. Add calling by contact or number and verify answer, decline, and hang-up.
-   - Messages. Keep one Home entry and separate LoRa and SMS inboxes once the modem supports SMS. Use the selected inbox to choose the transport for new messages.
