@@ -22,7 +22,9 @@ Tap **Lock** on Home or press **L** to lock the device. The e-paper shows the lo
 
 Press **Space** to light the screen and keyboard for ten seconds. Press it again to end the preview early. Hold **Space** and press **L** to keep both lights on until you repeat the shortcut or turn off the device. These shortcuts work while locked and use temporary brightness when a saved light level is zero. The processor stays awake while the shortcut is keeping the lights on. Space and L retain their normal text-entry behavior in the Wi-Fi and NTP editors.
 
-In **Settings → Lock mode**, choose **Normal** or **Power saver**. **Normal** is the default and keeps the processor, Wi-Fi, GPS, and enabled LoRa radio active while locked. New public LoRa messages appear below the cached forecast. **Power saver** pauses Wi-Fi, GPS, and LoRa and puts the ESP32-S3 in light sleep between clock updates and key events. Unlocking restores the paused services. The clock keeps running from its last synchronization.
+In **Settings → Lock mode**, choose **Normal** or **Power saver**. **Normal** is the default and keeps the processor, Wi-Fi, and enabled LoRa radio active while locked. New public LoRa messages appear below the cached forecast. **Power saver** pauses Wi-Fi, GPS, and LoRa and puts the ESP32-S3 in light sleep between clock updates and key events. Unlocking restores the paused services. The clock keeps running from its last synchronization.
+
+In **Settings → GPS**, choose **On** or **Off**. Off cuts power to the receiver and is saved when leaving Settings. **Settings → GPS on lock → Power off** turns an enabled GPS receiver off during a **Normal** lock while Wi-Fi and LoRa stay active. Unlock with **W** to restart the receiver. **Keep on** leaves GPS active in Normal when it is enabled. USB serial `n` reports whether GPS is off, paused while locked, or receiving data.
 
 USB serial `l` can start the lock. In **Power saver**, USB disconnects while the processor sleeps. Reopen the serial monitor after pressing **W**. Send `z` for the selected mode and the last session's sleep and keypad wake statistics. For a battery-only check, unplug USB and leave the device locked in **Power saver** for about two minutes. Wake with **W**, reconnect USB, and send `z` to read the last sample. **Diagnostics** and USB serial `b` show the battery gauge's current reading and remaining capacity.
 
@@ -71,6 +73,8 @@ Select an **EPUB** file in Files to read it offline. Use **Prev/Next** or **Q/P*
 ## Web reader experiment
 
 Open **Web** from Home or press **E** after Wi-Fi connects and the clock synchronizes. Tap an article, or use **W/S** and **Enter**. Read with **Prev/Next** or **Q/P**. Open **Links** with a tap, **L**, or **Enter**, then choose a related article. **Back** or **Del** returns to the previous view or restores the previous article at its original page. Back also cancels a download. The reader keeps up to three previous articles in memory.
+
+Tap **Find** or press **F** on the bookmark or results list. Type the start of an article title on the keyboard without accents and press **Enter** or tap **Find**. Use **Del** to erase a character and **Alt** to leave the editor. Choose one of up to six results. **Back** from a result article restores the results list. [MediaWiki Prefixsearch API](https://www.mediawiki.org/wiki/API:Prefixsearch)
 
 This prototype reads introductions and related titles from the Czech Wikipedia API. It displays the article title and source, using the built-in font without accents. It uses certificate-verified HTTPS, disables automatic redirects, and caps each JSON response at 8 KiB. USB serial **E** opens the reader from Home, and `?` reports its current page or list. [Czech Wikipedia](https://cs.wikipedia.org/) · [TextExtracts API](https://www.mediawiki.org/wiki/Extension:TextExtracts)
 
@@ -143,7 +147,7 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 3. Power and field testing. Measure battery use while locked and verify GPS and GPS time sync outdoors.
    - Plan the locked power policy alongside incoming LoRa messages and cellular calls. In normal mode, keep the LoRa receiver listening and the cellular modem registered when those services are enabled. Verify on hardware that a LoRa receive interrupt and the modem's ring indication can wake the ESP32 and deliver an alert while the keypad stays locked. Keep the processor awake for an enabled service until that wake path passes testing.
    - Lock mode now offers **Normal** and **Power saver**. LoRa can stay online in **Normal**. Extend the mode status when cellular reception is added.
-   - Add a GPS switch in Settings. Consider an option to power off GPS while locked in **Normal** so Wi-Fi and LoRa can stay active.
+   - Settings can power off GPS independently and pause it while locked in **Normal**. Compare battery use with GPS on and off during a Normal lock.
 4. Weather. The lock screen shows cached current conditions and a three-day forecast for a city found by name, a preset city, or GPS location. [Open-Meteo Forecast API](https://open-meteo.com/en/docs) · [Geocoding API](https://open-meteo.com/en/docs/geocoding-api)
 5. Internet radio. Audio streams four built-in Czech Radio stations over Wi-Fi using the shared volume and output controls.
 6. Games and experiments.

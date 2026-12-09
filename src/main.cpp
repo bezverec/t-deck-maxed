@@ -77,7 +77,7 @@ constexpr int HomeValueTextSize = 3;
 constexpr int LockClockTop = 48;
 constexpr int LockClockHeight = 80;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.23.00";
+constexpr char FirmwareVersion[] = "v00.24.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
 constexpr Ui::Rect RefreshButton{12, 246, 216, 34};
@@ -1153,12 +1153,13 @@ void showScreen(Screen next, InputSource source)
     if (next == Screen::Locked) {
         lockSleep = {};
         lockSleep.powerSaving = settings.powerSaving();
-        lockSleep.gpsPaused = lockSleep.powerSaving && Gps::suspend();
+        lockSleep.gpsPaused = settings.gpsEnabled() && (lockSleep.powerSaving || settings.gpsOffWhenLocked()) &&
+                              Gps::suspend();
         MeshRadio::setSuspended(lockSleep.powerSaving);
         lockSleep.modemSupplyOff = !modemRailEnabled;
         sleepFailed = false;
     } else if (screen == Screen::Locked) {
-        Gps::resume();
+        if (lockSleep.gpsPaused) Gps::resume();
         MeshRadio::setSuspended(false);
         restoreUsbSerial();
         if (wifiSuspended) {
@@ -1180,6 +1181,7 @@ bool editingText()
     return (screen == Screen::Wifi && wifi.page() == WifiMenu::Page::Password) ||
            (screen == Screen::Ntp && ntpMenu.editing()) ||
            (screen == Screen::WeatherPlace && weatherMenu.editing()) ||
+           (screen == Screen::Web && webReader.editing()) ||
            (isMeshScreen(screen) && meshMenu.editing()) ||
            (screen == Screen::Contacts && contactsMenu.editing());
 }
@@ -1376,7 +1378,7 @@ void handleBezelBack()
         }
     } else if (screen == Screen::Calculator) {
         showScreen(Screen::Home, source);
-    } else if ((screen == Screen::Ntp || screen == Screen::WeatherPlace) && editingText()) {
+    } else if ((screen == Screen::Ntp || screen == Screen::WeatherPlace || screen == Screen::Web) && editingText()) {
         handleKey({27, 0, 0}, source);
     } else if (screen == Screen::Contacts && contactsMenu.editing()) {
         contactsMenu.handleKey(back, true);
@@ -1539,9 +1541,11 @@ void pollInputs()
                 handleKey({key, key, key}, InputSource::Usb);
             }
         } else if ((screen == Screen::Ntp && ntpMenu.editing()) ||
-            (screen == Screen::WeatherPlace && weatherMenu.editing())) {
+            (screen == Screen::WeatherPlace && weatherMenu.editing()) ||
+            (screen == Screen::Web && webReader.editing())) {
             if (ch > 0) {
-                handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
+                const char key = ch == 127 ? Keypad::Delete : static_cast<char>(screen == Screen::Web ? raw : ch);
+                handleKey({key, 0, 0}, InputSource::Usb);
             }
         } else if (ch == 't') {
             DeviceClock::printStatus();
@@ -1575,6 +1579,10 @@ void pollInputs()
         } else if (screen == Screen::Locked) {
             if (ch == 'w') {
                 handleKey({'w', 0, 0}, InputSource::Usb);
+            } else if (ch == 'i') {
+                wifi.printStatus();
+            } else if (ch == 'n') {
+                Gps::printStatus();
             }
         } else if (ch == 'r' && !isAudioScreen(screen)) {
             if (wifi.page() == WifiMenu::Page::Networks) {
@@ -1625,7 +1633,6 @@ void setup()
     Serial.setTxTimeoutMs(0);
     MeshRadio::beginIdentity();
     Wire.begin(Board::I2cSda, Board::I2cScl);
-    Gps::begin();
     BoardIO::setExpanderOutput(Board::KeypadReset, true);
     delay(10);
     keypadReady = keypad.begin(Board::KeypadAddress, &Wire) &&

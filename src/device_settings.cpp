@@ -8,6 +8,7 @@
 
 #include "board_io.h"
 #include "board_pins.h"
+#include "gps_status.h"
 #include "keypad_layout.h"
 #include "ui_layout.h"
 #include "weather.h"
@@ -16,6 +17,9 @@ namespace {
 constexpr char SettingsNamespace[] = "tdeck-ui";
 constexpr char SettingsKey[] = "settings-v1";
 constexpr char PowerSavingKey[] = "power-save";
+constexpr char GpsSettingsKey[] = "gps-mode";
+constexpr uint8_t GpsDisabled = 1U << 0;
+constexpr uint8_t GpsOffOnLock = 1U << 1;
 constexpr uint8_t DisplayPwm = 0;
 constexpr uint8_t KeyboardPwm = 1;
 constexpr uint32_t PwmFrequency = 5000;
@@ -59,6 +63,7 @@ void DeviceSettings::begin()
 {
     Preferences storage;
     uint8_t stored[5] = {};
+    uint8_t gps = 0;
     if (storage.begin(SettingsNamespace)) {
         const size_t size = storage.isKey(SettingsKey) ? storage.getBytes(SettingsKey, stored, sizeof(stored)) : 0;
         if (size >= 3 && size <= sizeof(stored) && stored[0] <= 100 &&
@@ -66,10 +71,16 @@ void DeviceSettings::begin()
             const auto timeMode = stored[3] < static_cast<uint8_t>(DeviceClock::Mode::Count) ?
                                   static_cast<DeviceClock::Mode>(stored[3]) : DeviceClock::Mode::Auto;
             legacyWeatherPlace_ = stored[4];
-            values_ = {stored[0], stored[1], stored[2] != 0, timeMode, false};
+            values_ = {stored[0], stored[1], stored[2] != 0, timeMode, false, true, false};
         }
         values_.powerSaving = storage.isKey(PowerSavingKey) && storage.getBool(PowerSavingKey);
+        if (storage.isKey(GpsSettingsKey)) {
+            gps = storage.getUChar(GpsSettingsKey, 0);
+        }
     }
+    values_.gpsEnabled = !(gps & GpsDisabled);
+    values_.gpsOffWhenLocked = gps & GpsOffOnLock;
+    Gps::begin(values_.gpsEnabled);
     saved_ = values_;
     DeviceClock::setMode(values_.timeMode);
     Weather::useLegacyPlace(legacyWeatherPlace_);
@@ -144,17 +155,22 @@ bool DeviceSettings::save()
     const bool uiChanged = values_.display != saved_.display || values_.keyboard != saved_.keyboard ||
                            values_.vibrations != saved_.vibrations || values_.timeMode != saved_.timeMode;
     const bool modeChanged = values_.powerSaving != saved_.powerSaving;
-    if (!uiChanged && !modeChanged) {
+    const bool gpsChanged = values_.gpsEnabled != saved_.gpsEnabled ||
+                            values_.gpsOffWhenLocked != saved_.gpsOffWhenLocked;
+    if (!uiChanged && !modeChanged && !gpsChanged) {
         return true;
     }
 
     const uint8_t stored[] = {values_.display, values_.keyboard,
                               static_cast<uint8_t>(values_.vibrations),
                               static_cast<uint8_t>(values_.timeMode), legacyWeatherPlace_};
+    const uint8_t gps = (values_.gpsEnabled ? 0 : GpsDisabled) |
+                        (values_.gpsOffWhenLocked ? GpsOffOnLock : 0);
     Preferences storage;
     if (!storage.begin(SettingsNamespace) ||
         (uiChanged && storage.putBytes(SettingsKey, stored, sizeof(stored)) != sizeof(stored)) ||
-        (modeChanged && storage.putBool(PowerSavingKey, values_.powerSaving) != 1)) {
+        (modeChanged && storage.putBool(PowerSavingKey, values_.powerSaving) != 1) ||
+        (gpsChanged && storage.putUChar(GpsSettingsKey, gps) != 1)) {
         notice_ = "Save failed. Try leaving again.";
         redraw_ = true;
         Serial.println("Device settings save failed.");
@@ -321,10 +337,23 @@ bool DeviceSettings::handleKey(char key)
         const bool saving = key == 'd' || (key == Keypad::Enter && !values_.powerSaving);
         if (saving != values_.powerSaving) {
             values_.powerSaving = saving;
-            notice_ = saving ? "Wi-Fi, GPS and LoRa pause." : "Wi-Fi, GPS and LoRa stay on.";
+            notice_ = saving ? "Wi-Fi, GPS and LoRa pause." : "Wi-Fi and enabled LoRa stay on.";
             playFeedback();
             printStatus();
         }
+    } else if (row_ == GpsPower) {
+        const bool enabled = key == 'd' || (key == Keypad::Enter && !values_.gpsEnabled);
+        if (Gps::setEnabled(enabled)) {
+            values_.gpsEnabled = enabled;
+            notice_ = enabled ? "GPS enabled." : "GPS powered off.";
+            printStatus();
+        } else {
+            notice_ = "Could not change GPS power.";
+        }
+    } else if (row_ == GpsOnLock) {
+        values_.gpsOffWhenLocked = key == 'd' || (key == Keypad::Enter && !values_.gpsOffWhenLocked);
+        notice_ = "Applies to Normal lock mode.";
+        printStatus();
     } else if (row_ == TimeMode) {
         const int count = static_cast<int>(DeviceClock::Mode::Count);
         const int offset = key == 'a' ? count - 1 : 1;
@@ -388,7 +417,7 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
     constexpr int Left = 12;
     const char* labels[] = {"Display light", "Keyboard light", "Vibrations", "Test vibration",
                             "Time mode", "NTP servers", "Weather place", "Lock mode", "Audio", "LoRa",
-                            "Tile order"};
+                            "Tile order", "GPS", "GPS on lock"};
     const String values[] = {
         String(values_.display) + "%",
         String(values_.keyboard) + "%",
@@ -401,6 +430,8 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
         "Open",
         "Open",
         "Open",
+        values_.gpsEnabled ? "On" : "Off",
+        values_.gpsOffWhenLocked ? "Power off" : "Keep on",
     };
 
     display.setTextSize(1);
@@ -446,10 +477,11 @@ void DeviceSettings::printStatus() const
 {
     const char* lights = lightOverride_ == LightOverride::Held ? "hold" :
                         lightOverride_ == LightOverride::Timed ? "timed" : "normal";
-    Serial.printf("Settings | Display: %u%% (PWM %lu) | Keyboard: %u%% (PWM %lu) | Vibrations: %s | DRV2605: %s | Lights: %s | Lock mode: %s\n",
+    Serial.printf("Settings | Display: %u%% (PWM %lu) | Keyboard: %u%% (PWM %lu) | Vibrations: %s | DRV2605: %s | Lights: %s | Lock mode: %s | GPS: %s | GPS on lock: %s\n",
                   static_cast<unsigned>(values_.display), static_cast<unsigned long>(ledcRead(DisplayPwm)),
                   static_cast<unsigned>(values_.keyboard), static_cast<unsigned long>(ledcRead(KeyboardPwm)),
                   values_.vibrations ? "On" : "Off",
                   motorReady_ ? "ready" : (values_.vibrations ? "unavailable" : "off"), lights,
-                  values_.powerSaving ? "Power saver" : "Normal");
+                  values_.powerSaving ? "Power saver" : "Normal", values_.gpsEnabled ? "On" : "Off",
+                  values_.gpsOffWhenLocked ? "Power off" : "Keep on");
 }

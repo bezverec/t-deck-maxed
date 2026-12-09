@@ -26,6 +26,8 @@ public:
         return ntpSelected() || weatherSelected() || audioSelected() || meshSelected() || tileOrderSelected();
     }
     bool powerSaving() const { return values_.powerSaving; }
+    bool gpsEnabled() const { return values_.gpsEnabled; }
+    bool gpsOffWhenLocked() const { return values_.gpsOffWhenLocked; }
     void update();
     bool takeRedraw();
     void draw(Adafruit_GFX& display) const;
@@ -34,13 +36,15 @@ public:
 private:
     enum class LightOverride : uint8_t { None, Timed, Held };
     enum Row : uint8_t { DisplayLight, KeyboardLight, Vibrations, VibrationTest, TimeMode, NtpServers,
-                         WeatherPlace, LockMode, AudioSettings, MeshSettings, TileOrder, RowCount };
+                         WeatherPlace, LockMode, AudioSettings, MeshSettings, TileOrder, GpsPower, GpsOnLock, RowCount };
     struct Values {
         uint8_t display;
         uint8_t keyboard;
         bool vibrations;
         DeviceClock::Mode timeMode;
         bool powerSaving;
+        bool gpsEnabled;
+        bool gpsOffWhenLocked;
     };
 
     void applyLights() const;

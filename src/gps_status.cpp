@@ -224,26 +224,30 @@ void receive(char byte)
 }
 }
 
-namespace Gps {
-void begin()
+namespace {
+bool powerOn()
 {
     if (!BoardIO::setExpanderOutput(Board::GpsPower, true)) {
-        current.state = State::PowerFailed;
-        return;
+        current.state = Gps::State::PowerFailed;
+        return false;
     }
     // Keep incoming reports queued during e-paper refreshes.
+    Serial2.end();
     Serial2.setRxBufferSize(4096);
     Serial2.begin(baud, SERIAL_8N1, Board::GpsRx, Board::GpsTx);
-    current = {State::Starting, 0, 0, 0};
+    current = {Gps::State::Starting, 0, 0, 0};
     lastReport = millis();
+    return true;
 }
 
-bool suspend()
+bool powerOff(Gps::State state)
 {
-    if (current.state == State::Suspended) {
+    if (current.state == state) {
         return true;
     }
     if (!BoardIO::setExpanderOutput(Board::GpsPower, false)) {
+        current = {Gps::State::PowerFailed, 0, 0, 0};
+        gpsUtc = 0;
         return false;
     }
     Serial2.end();
@@ -251,20 +255,47 @@ bool suspend()
     pinMode(Board::GpsTx, INPUT);
     length = 0;
     gpsUtc = 0;
-    current = {State::Suspended, 0, 0, 0};
+    current = {state, 0, 0, 0};
     return true;
+}
+}
+
+namespace Gps {
+void begin(bool enabled)
+{
+    if (enabled) {
+        powerOn();
+    } else {
+        powerOff(State::Off);
+    }
+}
+
+bool setEnabled(bool enabled)
+{
+    if (!enabled) {
+        return powerOff(State::Off);
+    }
+    if (current.state == State::Off || current.state == State::PowerFailed || current.state == State::Suspended) {
+        return powerOn();
+    }
+    return true;
+}
+
+bool suspend()
+{
+    return current.state != State::Off && powerOff(State::Suspended);
 }
 
 void resume()
 {
     if (current.state == State::Suspended) {
-        begin();
+        powerOn();
     }
 }
 
 void update()
 {
-    if (current.state == State::PowerFailed || current.state == State::Suspended) {
+    if (current.state == State::PowerFailed || current.state == State::Off || current.state == State::Suspended) {
         return;
     }
     for (int pending = Serial2.available(); pending > 0; --pending) {
@@ -302,6 +333,7 @@ const char* label(State state)
     case State::NoData: return "No GPS data";
     case State::Acquiring: return "Acquiring fix";
     case State::Fixed: return "Fix acquired";
+    case State::Off: return "Off";
     case State::Suspended: return "Paused while locked";
     case State::PowerFailed: return "Power control failed";
     }

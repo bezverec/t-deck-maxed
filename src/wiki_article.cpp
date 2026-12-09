@@ -14,9 +14,12 @@ namespace {
 constexpr size_t MaxBody = 8 * 1024;
 constexpr uint32_t RequestTimeoutMs = 8000;
 constexpr int MaxJsonDepth = 12;
-constexpr char Endpoint[] = "/w/api.php?action=query&prop=extracts%7Clinks&exintro=1&explaintext=1"
-                            "&exchars=1200&plnamespace=0&pllimit=6&format=json&formatversion=2&redirects=1&titles=";
-constexpr char Agent[] = "T-Deck-MAXed/0.22.00 (https://github.com/bezverec/t-deck-maxed)";
+constexpr char ArticleEndpoint[] = "/w/api.php?action=query&prop=extracts%7Clinks&exintro=1&explaintext=1"
+                                   "&exchars=1200&plnamespace=0&pllimit=6&format=json&formatversion=2&redirects=1&titles=";
+constexpr char SearchEndpoint[] = "/w/api.php?action=query&list=prefixsearch&psnamespace=0&pslimit=6"
+                                  "&format=json&formatversion=2&pssearch=";
+constexpr char Agent[] = "T-Deck-MAXed/0.24.00 (https://github.com/bezverec/t-deck-maxed)";
+using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 
 struct Response {
     Response(const std::atomic<bool>& cancel, uint32_t start, char* buffer)
@@ -111,14 +114,9 @@ bool limitedDepth(const char* text, size_t length)
     return depth == 0 && !quoted;
 }
 
-const char* readArticle(const Response& response, Wiki::Article& article)
+const char* readArticle(const cJSON* root, Wiki::Article& article)
 {
-    if (!limitedDepth(response.body, response.length)) {
-        return "Invalid article data.";
-    }
-    using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
-    const Json root(cJSON_ParseWithLengthOpts(response.body, response.length + 1, nullptr, true), cJSON_Delete);
-    const auto* query = cJSON_GetObjectItemCaseSensitive(root.get(), "query");
+    const auto* query = cJSON_GetObjectItemCaseSensitive(root, "query");
     const auto* pages = cJSON_GetObjectItemCaseSensitive(query, "pages");
     const auto* page = cJSON_GetArrayItem(pages, 0);
     const auto* title = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(page, "title"));
@@ -145,20 +143,31 @@ const char* readArticle(const Response& response, Wiki::Article& article)
     }
     return nullptr;
 }
+
+unsigned readTitles(const cJSON* items, Wiki::SearchResults& results)
+{
+    unsigned count = 0;
+    const cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, items) {
+        const auto* title = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "title"));
+        const auto* ns = cJSON_GetObjectItemCaseSensitive(item, "ns");
+        if (validTitle(title) && cJSON_IsNumber(ns) && ns->valueint == 0) {
+            strlcpy(results.titles[count++], title, Wiki::TitleBytes);
+            if (count == Wiki::MaxLinks) break;
+        }
+    }
+    return count;
 }
 
-namespace Wiki {
-const char* fetch(const char* title, const std::atomic<bool>& cancelled, Article& article)
+const char* requestJson(const char* endpoint, const char* value, const std::atomic<bool>& cancelled, Json& root)
 {
-    if (!validTitle(title)) {
-        return "Unsupported article title.";
-    }
-    char encoded[3 * TitleBytes];
-    encodeTitle(title, encoded);
-    char url[sizeof(Host) + sizeof(Endpoint) + sizeof(encoded) + 10];
-    snprintf(url, sizeof(url), "https://%s%s%s", Host, Endpoint, encoded);
+    char encoded[3 * Wiki::TitleBytes];
+    encodeTitle(value, encoded);
+    static_assert(sizeof(SearchEndpoint) <= sizeof(ArticleEndpoint), "Increase the HTTP URL buffer");
+    char url[sizeof(Wiki::Host) + sizeof(ArticleEndpoint) + sizeof(encoded) + 10];
+    snprintf(url, sizeof(url), "https://%s%s%s", Wiki::Host, endpoint, encoded);
     const std::unique_ptr<char[]> body(new (std::nothrow) char[MaxBody + 1]);
-    if (!body) return "Not enough memory to load article.";
+    if (!body) return "Not enough memory for request.";
 
     Response response{cancelled, millis(), body.get()};
     esp_http_client_config_t config{};
@@ -187,15 +196,39 @@ const char* fetch(const char* title, const std::atomic<bool>& cancelled, Article
     esp_http_client_cleanup(client);
 
     if (cancelled.load()) return "Request cancelled.";
-    if (response.expired()) return "Article request timed out.";
-    if (response.overflow) return "Article response is too large.";
+    if (response.expired()) return "Request timed out.";
+    if (response.overflow) return "Response is too large.";
     if (status >= 300 && status < 400) return "Redirect blocked.";
     if (result != ESP_OK || !complete || status != 200) {
         Serial.printf("Web | HTTPS request failed | %s | HTTP %d\n", esp_err_to_name(result), status);
-        return "Could not load article over HTTPS.";
+        return "Could not load data over HTTPS.";
     }
-    if (!response.json || response.encoded) return "Unsupported article response.";
+    if (!response.json || response.encoded) return "Unsupported response.";
     response.body[response.length] = '\0';
-    return readArticle(response, article);
+    if (!limitedDepth(response.body, response.length)) return "Invalid response data.";
+    root.reset(cJSON_ParseWithLengthOpts(response.body, response.length + 1, nullptr, true));
+    return root ? nullptr : "Invalid response data.";
+}
+}
+
+namespace Wiki {
+const char* fetch(const char* title, const std::atomic<bool>& cancelled, Article& article)
+{
+    if (!validTitle(title)) return "Unsupported article title.";
+    Json root(nullptr, cJSON_Delete);
+    const auto error = requestJson(ArticleEndpoint, title, cancelled, root);
+    return error ? error : readArticle(root.get(), article);
+}
+
+const char* search(const char* query, const std::atomic<bool>& cancelled, SearchResults& results)
+{
+    if (!validTitle(query) || strnlen(query, QueryBytes) == QueryBytes) return "Enter a shorter search.";
+    Json root(nullptr, cJSON_Delete);
+    if (const auto error = requestJson(SearchEndpoint, query, cancelled, root)) return error;
+    const auto* items = cJSON_GetObjectItemCaseSensitive(
+        cJSON_GetObjectItemCaseSensitive(root.get(), "query"), "prefixsearch");
+    if (!cJSON_IsArray(items)) return "Search results unavailable.";
+    results.count = readTitles(items, results);
+    return nullptr;
 }
 }

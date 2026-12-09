@@ -4,7 +4,7 @@
 #include <time.h>
 
 namespace Gps {
-enum class State { Starting, NoData, Acquiring, Fixed, Suspended, PowerFailed };
+enum class State { Starting, NoData, Acquiring, Fixed, Off, Suspended, PowerFailed };
 
 struct Reading {
     State state;
@@ -13,7 +13,8 @@ struct Reading {
     int32_t longitudeE5;
 };
 
-void begin();
+void begin(bool enabled);
+bool setEnabled(bool enabled);
 bool suspend();
 void resume();
 void update();
