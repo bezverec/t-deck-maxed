@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 namespace CardRecordings {
+constexpr char MountPath[] = "/sd";
 constexpr unsigned PageSize = 6;
 constexpr unsigned AfterLast = 100000;
 using Name = char[13];

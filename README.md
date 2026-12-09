@@ -14,7 +14,7 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Calculator**, **Messages**, **Contacts**, and **About** three at a time. Use **W/S** to move the selection and **Enter** to open it. Where **Prev/Next** is shown, use **Q/P** or tap the buttons to browse. In **Messages**, **Q/P** browses newer or older LoRa messages. Both keys work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
+Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, and **About** three at a time. Use **W/S** to move the selection and **Enter** to open it. Where **Prev/Next** is shown, use **Q/P** or tap the buttons to browse. In **Messages**, **Q/P** browses newer or older LoRa messages. Both keys work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
 
 Tap **Lock** on Home or press **L** to lock the device. The e-paper shows the local clock, date, cached weather, and selected lock mode. Both lights turn off. Press **W** to unlock and return Home.
 
@@ -58,6 +58,12 @@ Insert a FAT32 microSD card before powering on. When a card is mounted, the firm
 
 Open **Card recordings** or press **L** to browse the saved clips, newest first. Tap a clip or select it using **W/S** and **Enter** to play it. **Del** stops playback or returns to Recorder. **Rescan** remounts the card and refreshes the list. When a card is unavailable, you can still record and play the current clip from RAM. USB serial `y` reports the card status.
 
+## Files
+
+Open **Files** from Home or press **F**. Tap a folder or file to open it, or use **W/S** to select a row and **Enter** to open it. Use **Prev/Next** or **Q/P** to change pages. **Back** or **Del** takes you to the parent folder, and at the card root it returns to Home. Choose **Rescan** or press **R** to remount the card and return to its root. With the slot empty, Files shows a prompt to insert a card and rescan.
+
+Files plays 16-bit PCM WAV files with one or two channels and sample rates from 8 to 48 kHz, including Recorder clips. It streams audio from the card using the saved output and volume settings. Tap the playing file, press **Enter**, or use **Stop** to stop it. Other files appear in the list. USB serial **F** opens Files from Home, and `?` reports card availability and the number of entries on the page.
+
 ## Internet Radio
 
 Open **Internet Radio** from Home or press **M**. With Wi-Fi connected, tap a station or select it with **W/S** and **Enter**. Available stations are Radiožurnál, Dvojka, Vltava, and Jazz. Use **−/+** or **A/D** to change the shared volume during playback. Tap the active station or press **Del** to stop. Leaving Internet Radio also stops playback. The same radio keys work over USB serial.
@@ -94,7 +100,7 @@ Open **Calculator** or press **C** from Home. Use the touch buttons or the numbe
 
 ## Touch buttons
 
-The three buttons below the display open **Wi-Fi**, **Settings**, and **Diagnostics** using controller key IDs 1, 2, and 3. Leaving Settings with a touch button saves its values. USB serial reports the ID of each button press.
+The three buttons below the display are **Back** on the left, **Home** in the middle, and **Enter** on the right. Back exits the current step, such as a folder or an editor. Home returns directly to the launcher. Enter acts like the keyboard key on the current screen. The lock screen still uses the physical **W** key to unlock. USB serial reports the button ID and action.
 
 ## Hardware diagnostics
 
@@ -123,7 +129,7 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 ## Roadmap
 
 1. Audio through the ES8311. The Audio app provides a speaker test, volume, and short recordings in RAM.
-2. microSD. Audio saves and opens WAV clips on the card. A general file browser and offline files remain future work.
+2. microSD. Recorder saves and opens WAV clips on the card. Files browses folders and streams PCM WAV from the list. Verify pagination, navigation, and playback with a physical card.
 3. Power and field testing. Measure battery use while locked and verify GPS and GPS time sync outdoors.
    - Plan the locked power policy alongside incoming LoRa messages and cellular calls. In normal mode, keep the LoRa receiver listening and the cellular modem registered when those services are enabled. Verify on hardware that a LoRa receive interrupt and the modem's ring indication can wake the ESP32 and deliver an alert while the keypad stays locked. Keep the processor awake for an enabled service until that wake path passes testing.
    - Lock mode now offers **Normal** and **Power saver**. LoRa can stay online in **Normal**. Extend the mode status when cellular reception is added.

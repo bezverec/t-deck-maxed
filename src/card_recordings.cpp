@@ -16,7 +16,6 @@
 #include "recording_wav.h"
 
 namespace {
-constexpr char MountPath[] = "/sd";
 constexpr char Folder[] = "/sd/recordings";
 constexpr uint32_t SdClockHz = 4000000;
 using CardRecordings::Result;

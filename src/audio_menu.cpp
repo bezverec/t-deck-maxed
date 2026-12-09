@@ -265,10 +265,121 @@ void AudioMenu::saveRecording(bool retryMount)
 
 void AudioMenu::updateStorage()
 {
+    // The e-paper callback consumes buffered audio but never touches the card.
+    if (playingWav()) {
+        fillWavBuffer();
+        if (wav_.failed()) {
+            finish("WAV read failed.");
+        }
+    }
+    if (wavBuffer_ && !playingWav()) {
+        wav_.close();
+        free(wavBuffer_);
+        wavBuffer_ = nullptr;
+    }
     // Audio updates also run in the display's BUSY callback. SD must run
     // only from the main loop, outside the display's SPI operations.
     if (savePending_) {
         saveRecording(false);
+    }
+}
+
+void AudioMenu::playWav(const char* path)
+{
+    if (state_ != State::Idle) {
+        return;
+    }
+    updateStorage();
+    redraw_ = true;
+    if (!volume_) {
+        message_ = "Raise the volume to play.";
+        return;
+    }
+    const auto result = wav_.open(path);
+    if (result != RecordingWav::Stream::Result::Ok) {
+        message_ = result == RecordingWav::Stream::Result::InvalidWav ?
+                   "Unsupported or incomplete WAV." : "Could not open WAV.";
+        return;
+    }
+    wavBuffer_ = static_cast<AudioCodec::Frame*>(ps_malloc(WavBufferFrames * sizeof(*wavBuffer_)));
+    if (!wavBuffer_) {
+        wav_.close();
+        message_ = "Not enough PSRAM to play WAV.";
+        return;
+    }
+    wavRead_ = wavCount_ = 0;
+    fillWavBuffer();
+    if (wav_.failed() || !wavCount_) {
+        message_ = "WAV read failed.";
+    } else if (!AudioCodec::start(AudioCodec::Direction::Playback, !headphones_)) {
+        codecDetected_ = AudioCodec::detected();
+        message_ = "Audio output setup failed.";
+    } else {
+        codecDetected_ = true;
+        state_ = State::Wav;
+        played_ = 0;
+        lastTransfer_ = millis();
+        message_ = "Playing WAV...";
+        Serial.println("Audio | WAV playback started");
+        return;
+    }
+    updateStorage();
+}
+
+void AudioMenu::stopWav()
+{
+    if (playingWav()) {
+        finish("WAV playback stopped.");
+    }
+    updateStorage();
+}
+
+void AudioMenu::fillWavBuffer()
+{
+    if (WavBufferFrames - wavCount_ < BlockSize * 2 || wav_.ended()) {
+        return;
+    }
+    while (wavCount_ < WavBufferFrames) {
+        const size_t write = (wavRead_ + wavCount_) % WavBufferFrames;
+        const size_t capacity = std::min(WavBufferFrames - write, WavBufferFrames - wavCount_);
+        const size_t count = wav_.read(wavBuffer_ + write, capacity);
+        wavCount_ += count;
+        if (count < capacity) {
+            break;
+        }
+    }
+}
+
+void AudioMenu::updateWav()
+{
+    if (!wavCount_) {
+        if (wav_.ended() && millis() - lastTransfer_ >= DrainTimeMs) {
+            finish("WAV playback complete.");
+        }
+        return;
+    }
+    AudioCodec::Frame frames[BlockSize];
+    for (int batch = 0; batch < 4 && wavCount_; ++batch) {
+        const size_t count = std::min<size_t>(BlockSize, wavCount_);
+        for (size_t i = 0; i < count; ++i) {
+            const auto frame = wavBuffer_[(wavRead_ + i) % WavBufferFrames];
+            frames[i] = {static_cast<int16_t>(frame.left * volume_ / 100),
+                         static_cast<int16_t>(frame.right * volume_ / 100)};
+        }
+        const int sent = AudioCodec::write(frames, count);
+        if (sent < 0 || (!sent && millis() - lastTransfer_ >= TransferTimeoutMs)) {
+            finish("WAV audio interrupted.");
+            return;
+        }
+        wavRead_ = (wavRead_ + sent) % WavBufferFrames;
+        wavCount_ -= sent;
+        played_ += sent;
+        if (sent) {
+            lastTransfer_ = millis();
+        }
+        if (static_cast<size_t>(sent) < count) {
+            return;
+        }
     }
 }
 
@@ -535,6 +646,8 @@ void AudioMenu::update()
         updateCapture();
     } else if (state_ == State::Tone || state_ == State::Playing) {
         updatePlayback();
+    } else if (playingWav()) {
+        updateWav();
     } else if (radioActive()) {
         updateRadio();
     }

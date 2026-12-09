@@ -4,6 +4,7 @@
 
 #include "audio_codec.h"
 #include "card_recordings.h"
+#include "recording_wav.h"
 
 class AudioMenu {
 public:
@@ -19,10 +20,15 @@ public:
     void draw(Adafruit_GFX& display) const;
     void printStatus() const;
     bool takeRedraw();
+    void playWav(const char* path);
+    void stopWav();
+    bool playingWav() const { return state_ == State::Wav; }
+    const char* message() const { return message_; }
 
 private:
-    enum class State { Idle, Recording, Playing, Tone, RadioConnecting, RadioPlaying };
+    enum class State { Idle, Recording, Playing, Tone, RadioConnecting, RadioPlaying, Wav };
     static constexpr unsigned BlockSize = 256;
+    static constexpr size_t WavBufferFrames = AudioCodec::SampleRate * 4;
 
     void adjustVolume(int step);
     void toggleOutput();
@@ -44,6 +50,8 @@ private:
     void updateCapture();
     void updatePlayback();
     void updateRadio();
+    void fillWavBuffer();
+    void updateWav();
 
     int16_t* recording_ = nullptr;
     int16_t* cardRecording_ = nullptr;
@@ -71,6 +79,10 @@ private:
     size_t radioFramesRead_ = 0;
     size_t radioFramesSent_ = 0;
     int radioPeak_ = 0;
+    RecordingWav::Stream wav_;
+    AudioCodec::Frame* wavBuffer_ = nullptr;
+    size_t wavRead_ = 0;
+    size_t wavCount_ = 0;
     bool redraw_ = false;
     const char* message_ = "";
 };
