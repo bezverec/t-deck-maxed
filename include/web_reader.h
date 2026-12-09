@@ -2,6 +2,7 @@
 
 #include <Adafruit_GFX.h>
 
+#include "reader_pages.h"
 #include "wiki_article.h"
 
 class WebReader {
@@ -28,17 +29,14 @@ private:
         Wiki::Article article;
         unsigned page;
     };
-    static constexpr int Columns = 35;
-    static constexpr unsigned LinesPerPage = 16;
     static constexpr unsigned MaxLines = 64;
     static constexpr unsigned HistorySize = 3;
 
     static void download(void* context);
     void request(const char* title);
-    void prepareArticle();
+    void prepareArticle(unsigned page = 0);
     void showLinks();
     bool back();
-    unsigned pageCount() const { return (lineCount_ + LinesPerPage - 1) / LinesPerPage; }
     unsigned itemCount() const;
     const char* itemTitle(unsigned index) const;
 
@@ -47,9 +45,7 @@ private:
     Wiki::Article article_;
     HistoryEntry history_[HistorySize];
     unsigned historyCount_ = 0;
-    char lines_[MaxLines][Columns + 1];
-    unsigned lineCount_ = 0;
-    unsigned page_ = 0;
+    Reader::Pages pages_;
     unsigned selected_ = 0;
     bool running_ = false;
     bool redraw_ = false;

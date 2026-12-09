@@ -2,6 +2,8 @@
 
 #include <Adafruit_GFX.h>
 
+#include "epub_reader.h"
+
 class AudioMenu;
 
 class FilesMenu {
@@ -31,6 +33,7 @@ private:
     bool back();
 
     AudioMenu& audio_;
+    EpubReader epub_;
     char folder_[PathSize];
     Entry entries_[PageSize];
     unsigned first_ = 0;

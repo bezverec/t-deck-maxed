@@ -24,7 +24,7 @@ Ui::Rect itemRow(unsigned row)
 void printTitle(Adafruit_GFX& display, const char* raw, size_t width)
 {
     char text[Wiki::TitleBytes];
-    Wiki::displayText(raw, text, sizeof(text));
+    Reader::displayText(raw, text, sizeof(text));
     if (strlen(text) > width) {
         memcpy(text + width - 3, "...", 4);
     }
@@ -90,34 +90,17 @@ void WebReader::update()
             std::move(history_ + 1, history_ + HistorySize, history_);
             --historyCount_;
         }
-        history_[historyCount_++] = {article_, page_};
+        history_[historyCount_++] = {article_, pages_.page()};
     }
     article_ = request_.article;
-    page_ = 0;
     prepareArticle();
-    Serial.printf("Web | Article ready | Pages: %u | Links: %u\n", pageCount(), article_.linkCount);
+    Serial.printf("Web | Article ready | Pages: %u | Links: %u\n", pages_.count(), article_.linkCount);
 }
 
-void WebReader::prepareArticle()
+void WebReader::prepareArticle(unsigned page)
 {
-    const char* line = article_.text;
-    lineCount_ = 0;
-    while (*line && lineCount_ < MaxLines) {
-        unsigned width = 0;
-        while (width < Columns && line[width] && line[width] != '\n') ++width;
-        if (width == Columns && line[width] && line[width] != '\n' && line[width] != ' ') {
-            unsigned split = width;
-            while (split && line[split] != ' ') --split;
-            if (split) width = split;
-        }
-        char* output = lines_[lineCount_++];
-        memcpy(output, line, width);
-        output[width] = '\0';
-        line += width;
-        while (*line == ' ') ++line;
-        if (*line == '\n') ++line;
-    }
-    if (*line) strlcpy(lines_[lineCount_ - 1], "...", Columns + 1);
+    pages_.reset(article_.text, MaxLines);
+    pages_.goTo(page);
     view_ = View::Article;
     notice_ = "";
     selected_ = 0;
@@ -145,8 +128,7 @@ bool WebReader::back()
         if (historyCount_) {
             const auto& previous = history_[--historyCount_];
             article_ = previous.article;
-            page_ = previous.page;
-            prepareArticle();
+            prepareArticle(previous.page);
         } else {
             open();
         }
@@ -172,10 +154,10 @@ bool WebReader::handleKey(char key)
     if (key == Keypad::Delete) return back();
     if (running_ && !request_.cancelled.load()) return false;
     if (view_ == View::Article) {
-        if (key == 'q' && page_ > 0) {
-            --page_;
-        } else if (key == 'p' && page_ + 1 < pageCount()) {
-            ++page_;
+        if (key == 'q' && pages_.page() > 0) {
+            pages_.goTo(pages_.page() - 1);
+        } else if (key == 'p' && pages_.page() + 1 < pages_.count()) {
+            pages_.goTo(pages_.page() + 1);
         } else if (key == 'l' || key == Keypad::Enter) {
             showLinks();
         } else {
@@ -222,17 +204,18 @@ void WebReader::draw(Adafruit_GFX& display) const
     display.setCursor(12, 62);
     if (view_ == View::Article) {
         printTitle(display, article_.title, 34);
-        const unsigned first = page_ * LinesPerPage;
-        for (unsigned i = first; i < std::min(first + LinesPerPage, lineCount_); ++i) {
-            display.setCursor(12, 82 + static_cast<int>(i - first) * 10);
-            display.print(lines_[i]);
+        Reader::Pages::Lines lines;
+        const unsigned count = pages_.read(lines);
+        for (unsigned i = 0; i < count; ++i) {
+            display.setCursor(12, 82 + static_cast<int>(i) * 10);
+            display.print(lines[i]);
         }
         char position[14];
-        snprintf(position, sizeof(position), "%u / %u", page_ + 1, pageCount());
+        snprintf(position, sizeof(position), "%u / %u", pages_.page() + 1, pages_.count());
         display.setCursor(12, 247);
         display.print(position);
-        if (page_) Ui::button(display, Previous, "Prev");
-        if (page_ + 1 < pageCount()) Ui::button(display, Next, "Next");
+        if (pages_.page()) Ui::button(display, Previous, "Prev");
+        if (pages_.page() + 1 < pages_.count()) Ui::button(display, Next, "Next");
         if (article_.linkCount) Ui::button(display, Links, "Links");
     } else {
         display.print(view_ == View::Links ? "Related articles" : "Choose an article");
@@ -261,7 +244,7 @@ bool WebReader::takeRedraw()
 void WebReader::printStatus() const
 {
     if (view_ == View::Article) {
-        Serial.printf("Web | Article | Page: %u/%u\n", page_ + 1, pageCount());
+        Serial.printf("Web | Article | Page: %u/%u\n", pages_.page() + 1, pages_.count());
     } else {
         Serial.printf("Web | %s | Items: %u | %s\n", view_ == View::Links ? "Links" : "Bookmarks",
                       itemCount(), notice_);

@@ -18,5 +18,4 @@ struct Article {
 
 // Fetch one plain-text article excerpt. A null result means success.
 const char* fetch(const char* title, const std::atomic<bool>& cancelled, Article& article);
-void displayText(const char* source, char* output, size_t capacity);
 }

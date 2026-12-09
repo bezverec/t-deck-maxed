@@ -6,7 +6,7 @@
 #include <memory>
 #include <strings.h>
 
-#include "contacts.h"
+#include "reader_pages.h"
 
 extern "C" esp_err_t esp_crt_bundle_attach(void* config);
 
@@ -127,7 +127,7 @@ const char* readArticle(const Response& response, Wiki::Article& article)
         return "No article excerpt found.";
     }
     strlcpy(article.title, title, sizeof(article.title));
-    Wiki::displayText(text, article.text, sizeof(article.text));
+    Reader::displayText(text, article.text, sizeof(article.text));
     if (!article.text[0]) {
         return "No readable text in this article.";
     }
@@ -148,26 +148,6 @@ const char* readArticle(const Response& response, Wiki::Article& article)
 }
 
 namespace Wiki {
-void displayText(const char* source, char* output, size_t capacity)
-{
-    size_t count = 0;
-    while (*source && count + 1 < capacity) {
-        if (*source == '\r') {
-            ++source;
-            continue;
-        }
-        if (*source == '\n' || *source == '\t') {
-            output[count++] = *source++ == '\n' ? '\n' : ' ';
-            continue;
-        }
-        const auto glyph = Contacts::nextGlyph(source);
-        output[count++] = glyph.letter ? glyph.letter : '?';
-        // Consume any remaining continuation bytes of an unsupported glyph.
-        while ((static_cast<unsigned char>(*source) & 0xC0) == 0x80) ++source;
-    }
-    output[count] = '\0';
-}
-
 const char* fetch(const char* title, const std::atomic<bool>& cancelled, Article& article)
 {
     if (!validTitle(title)) {

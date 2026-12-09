@@ -61,7 +61,6 @@ enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioS
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 Screen screen = Screen::Home;
 int selectedApp = 0;
-int firstApp = 0;
 bool fullRedraw = true;
 bool redraw = true;
 bool headerRedraw = true;
@@ -78,12 +77,13 @@ constexpr int HomeValueTextSize = 3;
 constexpr int LockClockTop = 48;
 constexpr int LockClockHeight = 80;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.22.00";
+constexpr char FirmwareVersion[] = "v00.23.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
 constexpr Ui::Rect RefreshButton{12, 246, 216, 34};
 using Home::AppCount;
 constexpr int VisibleApps = 3;
+constexpr int LastAppPage = ((AppCount - 1) / VisibleApps) * VisibleApps;
 constexpr Ui::Rect PreviousApps{12, 216, 66, 31};
 constexpr Ui::Rect NextApps{162, 216, 66, 31};
 constexpr auto KeypadWakePin = static_cast<gpio_num_t>(Board::KeypadInterrupt);
@@ -607,6 +607,16 @@ Ui::Rect appCard(int index)
     return {12, 48 + index * 55, 216, 46};
 }
 
+int firstAppOnPage()
+{
+    return (selectedApp / VisibleApps) * VisibleApps;
+}
+
+int endOfAppPage(int first)
+{
+    return std::min(first + VisibleApps, AppCount);
+}
+
 void drawAppIcon(Screen app, int x, int y)
 {
     switch (app) {
@@ -786,9 +796,10 @@ void drawLockWeather()
 
 void drawHome()
 {
-    for (int row = 0; row < VisibleApps; ++row) {
-        const int i = firstApp + row;
-        const Ui::Rect card = appCard(row);
+    const int first = firstAppOnPage();
+    const int end = endOfAppPage(first);
+    for (int i = first; i < end; ++i) {
+        const Ui::Rect card = appCard(i - first);
         display.drawRoundRect(card.x, card.y, card.width, card.height, 5, GxEPD_BLACK);
         if (i == selectedApp) {
             display.drawRoundRect(card.x + 3, card.y + 3, card.width - 6, card.height - 6,
@@ -807,14 +818,14 @@ void drawHome()
             display.print(screenName(app));
         }
     }
-    if (firstApp > 0) {
+    if (first > 0) {
         Ui::button(display, PreviousApps, "Q Prev");
     }
-    if (firstApp + VisibleApps < AppCount) {
+    if (end < AppCount) {
         Ui::button(display, NextApps, "P Next");
     }
     char position[20];
-    snprintf(position, sizeof(position), "%d-%d / %d", firstApp + 1, firstApp + VisibleApps, AppCount);
+    snprintf(position, sizeof(position), "%d-%d / %d", first + 1, end, AppCount);
     drawCenteredText(228, 1, position);
     drawHomeClock();
     drawLine(305, keypadReady ? "W/S Browse   Enter Open" : "Tap an app to open");
@@ -1194,10 +1205,10 @@ Screen audioBackScreen()
 
 void browseApps(int direction)
 {
-    const int nextFirst = constrain(firstApp + direction, 0, AppCount - VisibleApps);
-    if (nextFirst != firstApp) {
-        firstApp = nextFirst;
-        selectedApp = constrain(selectedApp, firstApp, firstApp + VisibleApps - 1);
+    const int first = firstAppOnPage();
+    const int nextFirst = constrain(first + direction * VisibleApps, 0, LastAppPage);
+    if (nextFirst != first) {
+        selectedApp = constrain(selectedApp, nextFirst, endOfAppPage(nextFirst) - 1);
         redraw = true;
     }
 }
@@ -1292,7 +1303,6 @@ void handleKey(Keypad::Key key, InputSource source)
             const int next = constrain(selectedApp + (ch == 's' ? 1 : -1), 0, AppCount - 1);
             if (next != selectedApp) {
                 selectedApp = next;
-                firstApp = constrain(firstApp, selectedApp - VisibleApps + 1, selectedApp);
                 redraw = true;
             }
         } else if (ch == 'g') {
@@ -1404,7 +1414,7 @@ void handleTouch()
         return;
     }
     switch (screen) {
-    case Screen::Home:
+    case Screen::Home: {
         if (keypadReady && LockButton.contains(touch.x, touch.y)) {
             showScreen(Screen::Locked, InputSource::Touch);
             break;
@@ -1413,15 +1423,16 @@ void handleTouch()
             browseApps(PreviousApps.contains(touch.x, touch.y) ? -1 : 1);
             break;
         }
-        for (int row = 0; row < VisibleApps; ++row) {
-            if (appCard(row).contains(touch.x, touch.y)) {
-                const int i = firstApp + row;
+        const int first = firstAppOnPage();
+        for (int i = first; i < endOfAppPage(first); ++i) {
+            if (appCard(i - first).contains(touch.x, touch.y)) {
                 selectedApp = i;
                 showScreen(appScreen(homeLayout.appAt(i)), InputSource::Touch);
                 break;
             }
         }
         break;
+    }
     case Screen::Wifi: wifi.handleTap(touch.x, touch.y); break;
     case Screen::Settings:
         if (settings.handleTap(touch.x, touch.y)) {
