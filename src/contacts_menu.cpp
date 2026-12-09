@@ -18,6 +18,7 @@ constexpr Ui::Rect Number{12, 135, 216, 45};
 constexpr Ui::Rect Left{12, 241, 104, 35};
 constexpr Ui::Rect Right{124, 241, 104, 35};
 constexpr Ui::Rect DeleteContact{124, 282, 104, 27};
+constexpr Ui::Rect DialContact{12, 282, 104, 27};
 
 Ui::Rect resultRow(int slot)
 {
@@ -252,6 +253,8 @@ bool ContactsMenu::handleKey(Keypad::Key key, bool shifted)
     } else if (view_ == View::Detail) {
         if (ch == 'e' || ch == Keypad::Enter) {
             showEditor(false);
+        } else if (ch == 'c') {
+            dialRequested_ = true;
         } else if (ch == 'd') {
             view_ = View::Remove;
             notice_ = "";
@@ -311,6 +314,8 @@ void ContactsMenu::handleTap(int x, int y)
             showList();
         } else if (Right.contains(x, y)) {
             showEditor(false);
+        } else if (DialContact.contains(x, y)) {
+            dialRequested_ = true;
         } else if (DeleteContact.contains(x, y)) {
             view_ = View::Remove;
             notice_ = "";
@@ -396,6 +401,7 @@ void ContactsMenu::drawContact(Adafruit_GFX& display) const
         printAt(display, 12, 202, notice_);
         Ui::button(display, Left, "Del  Back");
         Ui::button(display, Right, "E  Edit");
+        Ui::button(display, DialContact, "C  Dial");
         Ui::button(display, DeleteContact, "D  Delete");
     }
 }
@@ -415,6 +421,13 @@ bool ContactsMenu::takeRedraw()
     const bool pending = redraw_;
     redraw_ = false;
     return pending;
+}
+
+const Contacts::Entry* ContactsMenu::takeDial()
+{
+    const bool requested = dialRequested_;
+    dialRequested_ = false;
+    return requested && view_ == View::Detail ? &Contacts::at(index_) : nullptr;
 }
 
 void ContactsMenu::printStatus() const

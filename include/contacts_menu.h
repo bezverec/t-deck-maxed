@@ -14,6 +14,7 @@ public:
     void draw(Adafruit_GFX& display) const;
     bool takeRedraw();
     void printStatus() const;
+    const Contacts::Entry* takeDial();
 
 private:
     enum class View : uint8_t { List, Search, Detail, Edit, Remove };
@@ -35,6 +36,7 @@ private:
     bool symbols_ = false;
     bool phoneField_ = false;
     bool adding_ = false;
+    bool dialRequested_ = false;
     char query_[Contacts::NameBytes]{};
     Contacts::Entry draft_{};
     uint8_t results_[Contacts::Capacity]{};

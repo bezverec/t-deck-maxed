@@ -23,6 +23,7 @@ public:
     void playWav(const char* path);
     void stopWav();
     bool playingWav() const { return state_ == State::Wav; }
+    bool usesSpeaker() const { return !headphones_; }
     const char* message() const { return message_; }
 
 private:

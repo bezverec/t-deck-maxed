@@ -16,7 +16,7 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, **Web**, and **Power off** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. In **Messages**, **Q/P** browses newer or older LoRa messages. Both keys work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
+Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, **Web**, **Power off**, and **Phone** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. In **Messages**, **Q/P** browses newer or older LoRa messages. Both keys work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
 
 Open **Settings → Tile order** to rearrange the Home tiles. Tap a row and use **Up/Down**, or select it with **W/S** and move it with **A/D**. Use **Prev/Next** or **Q/P** to browse the rest of the list. **Save** or **Enter** applies the order and keeps it across restarts. **Default** restores the original order in the editor. Save to apply it, or use **Cancel** or **Del** to discard changes.
 
@@ -114,6 +114,10 @@ USB serial `j` shows the radio state and counters, including when locked in **No
 
 Open **Contacts** from Home or press **V**. The device stores up to 48 contacts in internal flash without using a SIM or network. Choose **New contact** or press **N**. Type the name, press **Enter** to move to the number, and press **Enter** again to save. The number field maps the keyboard's number symbols directly. In names, use **Shift** for capital letters and **Sym** to add or cycle a Czech accent on the last letter.
 
+## Phone
+
+Open **Phone** from Home or press the physical **Y** key. **Dial** in a contact's details, or **C** on that screen, opens Phone with the number filled in. Enter or edit a number with the touch keypad or the keyboard's number symbols. Tap **Call** or press **Enter** to start a voice call. Unlock a PIN-protected SIM when prompted. Keep Phone open for incoming calls. Use **Answer** or **Enter** to take the call, and **End call**, **Decline**, or **Del** while a call is shown to hang up. The modem audio uses the shared speaker or headphone jack according to the current audio output preference. Voice availability depends on the modem and carrier.
+
 Use **F** to search by name or number. Name search ignores case and Czech accents. Number search ignores common formatting and recognizes Czech local numbers with or without the `+420` prefix. **Enter** keeps the filter and returns to list navigation. Use **W/S** and **Enter** to open a result, **E** to edit it, or **D** to open the delete confirmation.
 
 ## Calculator
@@ -135,6 +139,8 @@ When Diagnostics shows `SIM PIN`, tap **Unlock SIM** or press **S**. Use the tou
 Diagnostics shows the current radio technology alongside LTE registration so an active 2G connection is visible even when LTE is unavailable. With a ready SIM, send `m` over USB while Diagnostics is open to read the modem's signal, network preference, band mask, operator selection mode, and last extended error. This check also reads both LTE and circuit-switched registration. A transition to `Registration denied` automatically logs the modem's extended error when available.
 
 Open **Diagnostics → Cellular** or press **L** in Diagnostics. Unlock a PIN-protected SIM first. Choose **LTE only** with **L** to try 4G without a 2G fallback, or **Auto** with **A** to let the modem choose. The modem saves the selected preference and the screen reads it back after each change. The screen updates registration and displays an IP address when the modem's default LTE data context is active. **Refresh** or **Enter** reads the current state again. Internet applications still use Wi-Fi.
+
+**SIM number** shows the line number when the modem can read it from the SIM. Some SIMs leave this field empty. The number is shown on the device and omitted from USB serial output.
 - **SX1262 LoRa radio.** Checks initialization over SPI at 868 MHz and powers the radio down after the check. The test sends no LoRa packets.
 - **MIA-M10Q GPS.** The receiver starts at boot and updates Diagnostics with the fix status and the number of satellites used in the navigation solution. A valid fix displays latitude and longitude in decimal degrees. Coordinates clear when the fix is lost. For the first fix, place the device where it has a clear view of the sky. Send `n` over USB serial for the fix status and satellite count.
 - **Wi-Fi status.** Send `i` over USB serial to see the current IPv4 address and whether the device connected manually or from a saved profile.

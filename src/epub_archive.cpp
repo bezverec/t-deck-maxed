@@ -145,7 +145,17 @@ Result Archive::read(uint32_t entry, size_t limit, std::unique_ptr<char[]>& outp
         const std::unique_ptr<uint8_t[]> compressed(new (std::nothrow) uint8_t[compressedSize]);
         if (!compressed) return Result::NoMemory;
         if (!readAt(data, compressed.get(), compressedSize)) return Result::IoError;
-        if (tinfl_decompress_mem_to_mem(decoded.get(), size, compressed.get(), compressedSize, 0) != size) {
+        // The ROM convenience wrapper puts the inflater state on the Arduino loop stack.
+        const std::unique_ptr<tinfl_decompressor> inflater(new (std::nothrow) tinfl_decompressor);
+        if (!inflater) return Result::NoMemory;
+        tinfl_init(inflater.get());
+        size_t inputBytes = compressedSize;
+        size_t outputBytes = size;
+        auto* outputStart = reinterpret_cast<uint8_t*>(decoded.get());
+        const auto status = tinfl_decompress(inflater.get(), compressed.get(), &inputBytes,
+                                             outputStart, outputStart, &outputBytes,
+                                             TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+        if (status != TINFL_STATUS_DONE || outputBytes != size) {
             return Result::Invalid;
         }
     }
