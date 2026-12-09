@@ -21,9 +21,11 @@ public:
     bool audioSelected() const { return row_ == AudioSettings; }
     bool meshSelected() const { return row_ == MeshSettings; }
     bool tileOrderSelected() const { return row_ == TileOrder; }
+    bool manualClockSelected() const { return row_ == ManualClock; }
     bool subpageSelected() const
     {
-        return ntpSelected() || weatherSelected() || audioSelected() || meshSelected() || tileOrderSelected();
+        return ntpSelected() || weatherSelected() || audioSelected() || meshSelected() || tileOrderSelected() ||
+               manualClockSelected();
     }
     bool powerSaving() const { return values_.powerSaving; }
     bool gpsEnabled() const { return values_.gpsEnabled; }
@@ -36,7 +38,8 @@ public:
 private:
     enum class LightOverride : uint8_t { None, Timed, Held };
     enum Row : uint8_t { DisplayLight, KeyboardLight, Vibrations, VibrationTest, TimeMode, NtpServers,
-                         WeatherPlace, LockMode, AudioSettings, MeshSettings, TileOrder, GpsPower, GpsOnLock, RowCount };
+                         WeatherPlace, LockMode, AudioSettings, MeshSettings, TileOrder, GpsPower, GpsOnLock,
+                         ManualClock, RowCount };
     struct Values {
         uint8_t display;
         uint8_t keyboard;

@@ -23,6 +23,7 @@
 #include "files_menu.h"
 #include "gps_status.h"
 #include "home_layout.h"
+#include "manual_clock_menu.h"
 #include "max_unicorn.h"
 #include "mesh_menu.h"
 #include "mesh_radio.h"
@@ -48,6 +49,7 @@ bool spaceHeld = false;
 WifiMenu wifi;
 DeviceSettings settings;
 NtpMenu ntpMenu;
+ManualClockMenu manualClockMenu;
 WeatherMenu weatherMenu;
 AudioMenu audio;
 FilesMenu files(audio);
@@ -57,7 +59,7 @@ ContactsMenu contactsMenu;
 HomeLayout homeLayout;
 WebReader webReader;
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
-                    Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web, Locked };
+                    Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web, ManualClock, Locked };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 Screen screen = Screen::Home;
 int selectedApp = 0;
@@ -77,7 +79,7 @@ constexpr int HomeValueTextSize = 3;
 constexpr int LockClockTop = 48;
 constexpr int LockClockHeight = 80;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.24.00";
+constexpr char FirmwareVersion[] = "v00.25.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
 constexpr Ui::Rect RefreshButton{12, 246, 216, 34};
@@ -438,6 +440,7 @@ const char* screenName(Screen page)
     case Screen::Diagnostics: return "Diagnostics";
     case Screen::Settings: return "Settings";
     case Screen::Ntp: return "NTP servers";
+    case Screen::ManualClock: return "Set date/time";
     case Screen::WeatherPlace: return "Weather place";
     case Screen::AudioSettings: return "Audio settings";
     case Screen::Recorder: return "Recorder";
@@ -696,6 +699,7 @@ void drawAppIcon(Screen app, int x, int y)
         break;
     case Screen::Home:
     case Screen::Ntp:
+    case Screen::ManualClock:
     case Screen::WeatherPlace:
     case Screen::AudioSettings:
     case Screen::MeshSettings:
@@ -903,6 +907,7 @@ void renderIfNeeded()
             case Screen::Diagnostics: drawDiagnostics(); break;
             case Screen::Settings: settings.draw(display); break;
             case Screen::Ntp: ntpMenu.draw(display); break;
+            case Screen::ManualClock: manualClockMenu.draw(display); break;
             case Screen::WeatherPlace: weatherMenu.draw(display); break;
             case Screen::AudioSettings:
             case Screen::Recorder:
@@ -1123,9 +1128,11 @@ void showScreen(Screen next, InputSource source)
     if (next == Screen::Settings) {
         settings.open(screen == Screen::Ntp || screen == Screen::WeatherPlace ||
                       screen == Screen::AudioSettings || screen == Screen::MeshSettings ||
-                      screen == Screen::TileOrder);
+                      screen == Screen::TileOrder || screen == Screen::ManualClock);
     } else if (next == Screen::Ntp) {
         ntpMenu.open();
+    } else if (next == Screen::ManualClock) {
+        manualClockMenu.open();
     } else if (next == Screen::WeatherPlace) {
         weatherMenu.open();
     } else if (next == Screen::TileOrder) {
@@ -1179,6 +1186,7 @@ void showScreen(Screen next, InputSource source)
 bool editingText()
 {
     return (screen == Screen::Wifi && wifi.page() == WifiMenu::Page::Password) ||
+           screen == Screen::ManualClock ||
            (screen == Screen::Ntp && ntpMenu.editing()) ||
            (screen == Screen::WeatherPlace && weatherMenu.editing()) ||
            (screen == Screen::Web && webReader.editing()) ||
@@ -1188,6 +1196,9 @@ bool editingText()
 
 Screen settingsSubpage()
 {
+    if (settings.manualClockSelected()) {
+        return Screen::ManualClock;
+    }
     if (settings.tileOrderSelected()) {
         return Screen::TileOrder;
     }
@@ -1242,6 +1253,12 @@ void handleKey(Keypad::Key key, InputSource source)
     }
     if (screen == Screen::Ntp) {
         if (ntpMenu.handleKey(key, heldShiftKeys != 0)) {
+            showScreen(Screen::Settings, source);
+        }
+        return;
+    }
+    if (screen == Screen::ManualClock) {
+        if (manualClockMenu.handleKey(key, heldShiftKeys != 0)) {
             showScreen(Screen::Settings, source);
         }
         return;
@@ -1378,7 +1395,8 @@ void handleBezelBack()
         }
     } else if (screen == Screen::Calculator) {
         showScreen(Screen::Home, source);
-    } else if ((screen == Screen::Ntp || screen == Screen::WeatherPlace || screen == Screen::Web) && editingText()) {
+    } else if ((screen == Screen::Ntp || screen == Screen::WeatherPlace || screen == Screen::Web ||
+                screen == Screen::ManualClock) && editingText()) {
         handleKey({27, 0, 0}, source);
     } else if (screen == Screen::Contacts && contactsMenu.editing()) {
         contactsMenu.handleKey(back, true);
@@ -1443,6 +1461,11 @@ void handleTouch()
         break;
     case Screen::Ntp:
         if (ntpMenu.handleTap(touch.x, touch.y)) {
+            showScreen(Screen::Settings, InputSource::Touch);
+        }
+        break;
+    case Screen::ManualClock:
+        if (manualClockMenu.handleTap(touch.x, touch.y)) {
             showScreen(Screen::Settings, InputSource::Touch);
         }
         break;
@@ -1540,7 +1563,7 @@ void pollInputs()
                 const char key = ch == 127 ? Keypad::Delete : static_cast<char>(meshMenu.editing() ? raw : ch);
                 handleKey({key, key, key}, InputSource::Usb);
             }
-        } else if ((screen == Screen::Ntp && ntpMenu.editing()) ||
+        } else if (screen == Screen::ManualClock || (screen == Screen::Ntp && ntpMenu.editing()) ||
             (screen == Screen::WeatherPlace && weatherMenu.editing()) ||
             (screen == Screen::Web && webReader.editing())) {
             if (ch > 0) {
@@ -1716,6 +1739,9 @@ void loop()
         redraw = true;
     }
     if (ntpMenu.takeRedraw() && screen == Screen::Ntp) {
+        redraw = true;
+    }
+    if (manualClockMenu.takeRedraw() && screen == Screen::ManualClock) {
         redraw = true;
     }
     if (weatherMenu.takeRedraw() && screen == Screen::WeatherPlace) {

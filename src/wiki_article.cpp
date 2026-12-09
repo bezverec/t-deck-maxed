@@ -18,7 +18,7 @@ constexpr char ArticleEndpoint[] = "/w/api.php?action=query&prop=extracts%7Clink
                                    "&exchars=1200&plnamespace=0&pllimit=6&format=json&formatversion=2&redirects=1&titles=";
 constexpr char SearchEndpoint[] = "/w/api.php?action=query&list=prefixsearch&psnamespace=0&pslimit=6"
                                   "&format=json&formatversion=2&pssearch=";
-constexpr char Agent[] = "T-Deck-MAXed/0.24.00 (https://github.com/bezverec/t-deck-maxed)";
+constexpr char Agent[] = "T-Deck-MAXed/0.25.00 (https://github.com/bezverec/t-deck-maxed)";
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 
 struct Response {

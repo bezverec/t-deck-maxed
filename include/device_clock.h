@@ -6,7 +6,17 @@
 
 namespace DeviceClock {
 enum class Mode : uint8_t { Auto, Winter, Summer, Count };
-enum class Source { Unsynced, Wifi, Gps };
+enum class Source { Unsynced, Wifi, Gps, Manual };
+enum class ClockChoice { Unspecified, Standard, Daylight };
+enum class SetResult { Ok, Invalid, Nonexistent, Ambiguous, Failed };
+
+struct LocalTime {
+    int year;
+    int month;
+    int day;
+    int hour;
+    int minute;
+};
 constexpr size_t ServerCount = 4;
 using Server = std::array<char, 254>;
 using Servers = std::array<Server, ServerCount>;
@@ -25,7 +35,9 @@ const Servers& servers();
 bool validServer(const char* host);
 bool setServers(const Servers& next);
 const char* modeLabel(Mode mode);
+Mode currentMode();
 const char* sourceLabel(Source source);
+SetResult setLocalTime(const LocalTime& local, ClockChoice choice);
 void update(bool wifiConnected, time_t gpsUtc);
 Reading reading();
 void printStatus();

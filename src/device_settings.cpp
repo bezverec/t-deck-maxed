@@ -417,7 +417,7 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
     constexpr int Left = 12;
     const char* labels[] = {"Display light", "Keyboard light", "Vibrations", "Test vibration",
                             "Time mode", "NTP servers", "Weather place", "Lock mode", "Audio", "LoRa",
-                            "Tile order", "GPS", "GPS on lock"};
+                            "Tile order", "GPS", "GPS on lock", "Set date/time"};
     const String values[] = {
         String(values_.display) + "%",
         String(values_.keyboard) + "%",
@@ -432,6 +432,7 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
         "Open",
         values_.gpsEnabled ? "On" : "Off",
         values_.gpsOffWhenLocked ? "Power off" : "Keep on",
+        "Set",
     };
 
     display.setTextSize(1);

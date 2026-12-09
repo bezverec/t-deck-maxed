@@ -8,6 +8,8 @@ The top bar shows the Wi-Fi connection state, battery percentage, and charging s
 
 Home shows the local time, date, and time zone. The clock synchronizes over Wi-Fi with NTP or uses UTC from a valid GPS fix when network time is unavailable. It keeps running while the device is powered after either source has synchronized it. Diagnostics shows the last sync source. Send `t` over USB serial to see the date, time, zone, and source.
 
+When network time is unavailable, open **Settings → Set date/time**. Enter the local date and time as `DD.MM.YYYY HH:MM` using the number symbols on the keyboard or the touch keypad. Tap **Save** or press **Enter**. In **Auto (CZ)**, a time that occurs twice in autumn asks you to choose **CET** or **CEST**. A time skipped in spring is rejected. Manual entry sets the system clock used by HTTPS and appears as **Manual** in Diagnostics. NTP or GPS can update it when they sync. Enter the time again after restarting if no automatic source has synchronized.
+
 In Settings, tap **Time mode** or select it with **W/S** and press **A**, **D**, or **Enter**. **Auto (CZ)** switches between CET and CEST using the Czech seasonal schedule. **Winter (CET)** holds UTC+1 and **Summer (CEST)** holds UTC+2. The mode saves when leaving Settings.
 
 Open **Settings → NTP servers** to edit the primary server and up to three backups. Enter a host name or IPv4 address. Leave a backup empty to disable it. Tap **Save** or press **Enter** in the editor to apply and store the change. The firmware tries the servers in order when a server fails to respond. **Alt** cancels editing, **Sym** switches the keyboard to symbols, and **Shift + Del** clears the address.

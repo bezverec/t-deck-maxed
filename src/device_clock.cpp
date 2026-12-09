@@ -8,6 +8,7 @@
 #include <lwip/tcpip.h>
 #include <atomic>
 #include <stdlib.h>
+#include <sys/time.h>
 
 namespace {
 using DeviceClock::Mode;
@@ -34,7 +35,42 @@ std::atomic<bool> ntpUpdated{false};
 int64_t nextNtpAttempt = 0;
 int64_t lastNtpSync = 0;
 int64_t gpsSyncAt = 0;
-time_t gpsSyncUtc = 0;
+
+bool setUtc(time_t utc)
+{
+    timeval value{};
+    value.tv_sec = utc;
+    return settimeofday(&value, nullptr) == 0;
+}
+
+bool validDate(const DeviceClock::LocalTime& value)
+{
+    if (value.year < 1 || value.month < 1 || value.month > 12 || value.day < 1 ||
+        value.hour < 0 || value.hour > 23 || value.minute < 0 || value.minute > 59) {
+        return false;
+    }
+    constexpr int monthLengths[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap = value.year % 4 == 0 && (value.year % 100 != 0 || value.year % 400 == 0);
+    return value.day <= monthLengths[value.month - 1] + (value.month == 2 && leap);
+}
+
+bool resolveLocal(const DeviceClock::LocalTime& value, int daylight, time_t& utc)
+{
+    tm local{};
+    local.tm_year = value.year - 1900;
+    local.tm_mon = value.month - 1;
+    local.tm_mday = value.day;
+    local.tm_hour = value.hour;
+    local.tm_min = value.minute;
+    local.tm_isdst = daylight;
+    utc = mktime(&local);
+    tm roundTrip{};
+    return utc != static_cast<time_t>(-1) && localtime_r(&utc, &roundTrip) &&
+           roundTrip.tm_year == value.year - 1900 && roundTrip.tm_mon == value.month - 1 &&
+           roundTrip.tm_mday == value.day && roundTrip.tm_hour == value.hour &&
+           roundTrip.tm_min == value.minute && roundTrip.tm_sec == 0 &&
+           (daylight < 0 || (roundTrip.tm_isdst > 0) == (daylight > 0));
+}
 
 void onNtpSync(timeval*)
 {
@@ -165,14 +201,40 @@ const char* modeLabel(Mode selection)
     return "";
 }
 
+Mode currentMode()
+{
+    return mode;
+}
+
 const char* sourceLabel(Source selection)
 {
     switch (selection) {
     case Source::Unsynced: return "Waiting for sync";
     case Source::Wifi: return "Wi-Fi (NTP)";
     case Source::Gps: return "GPS";
+    case Source::Manual: return "Manual";
     }
     return "";
+}
+
+SetResult setLocalTime(const LocalTime& local, ClockChoice choice)
+{
+    if (!validDate(local)) return SetResult::Invalid;
+
+    // Validate both offsets against the entered wall time to catch DST gaps and repeats.
+    time_t standardUtc = 0;
+    time_t daylightUtc = 0;
+    const bool standard = resolveLocal(local, mode == Mode::Auto ? 0 : -1, standardUtc);
+    const bool daylight = mode == Mode::Auto && resolveLocal(local, 1, daylightUtc);
+    if (!standard && !daylight) return SetResult::Nonexistent;
+    if (standard && daylight && standardUtc != daylightUtc && choice == ClockChoice::Unspecified) {
+        return SetResult::Ambiguous;
+    }
+    const time_t utc = daylight && (!standard || choice == ClockChoice::Daylight) ? daylightUtc : standardUtc;
+    ntpUpdated.exchange(false);
+    if (!setUtc(utc)) return SetResult::Failed;
+    source = Source::Manual;
+    return SetResult::Ok;
 }
 
 void update(bool wifiConnected, time_t gpsUtc)
@@ -209,9 +271,8 @@ void update(bool wifiConnected, time_t gpsUtc)
     }
     const bool freshNtp = source == Source::Wifi && wifiConnected &&
                           now - lastNtpSync < NtpPriorityUs;
-    if (!freshNtp && gpsUtc > 0 && (source != Source::Gps || now - gpsSyncAt >= GpsResyncUs)) {
+    if (!freshNtp && gpsUtc > 0 && (source != Source::Gps || now - gpsSyncAt >= GpsResyncUs) && setUtc(gpsUtc)) {
         source = Source::Gps;
-        gpsSyncUtc = gpsUtc;
         gpsSyncAt = now;
     }
 }
@@ -223,8 +284,7 @@ Reading reading()
         return result;
     }
 
-    const time_t utc = source == Source::Wifi ? time(nullptr) :
-                       gpsSyncUtc + (esp_timer_get_time() - gpsSyncAt) / 1000000;
+    const time_t utc = time(nullptr);
     struct tm local;
     if (localtime_r(&utc, &local)) {
         result.second = local.tm_sec;
