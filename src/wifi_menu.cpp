@@ -136,9 +136,29 @@ void WifiMenu::begin()
     }
 }
 
+bool WifiMenu::setEnabled(bool enabled)
+{
+    if (enabled == (page_ != Page::Off)) return true;
+    if (enabled) {
+        openNetworks("");
+        begin();
+    } else {
+        if (!WiFi.mode(WIFI_OFF)) return false;
+        WiFi.scanDelete();
+        clearPassword();
+        networks_.clear();
+        activeSsid_ = "";
+        ip_ = IPAddress();
+        notice_ = "";
+        page_ = Page::Off;
+        redraw_ = true;
+    }
+    return true;
+}
+
 bool WifiMenu::suspendForSleep()
 {
-    return WiFi.mode(WIFI_OFF);
+    return page_ == Page::Off || WiFi.mode(WIFI_OFF);
 }
 
 void WifiMenu::resumeAfterSleep()
@@ -163,13 +183,14 @@ void WifiMenu::resumeAfterSleep()
         break;
     case Page::Networks:
     case Page::Password:
+    case Page::Off:
         break;
     }
 }
 
 void WifiMenu::startScan(const char* notice)
 {
-    if (page_ == Page::Scanning || page_ == Page::Connecting) {
+    if (page_ == Page::Off || page_ == Page::Scanning || page_ == Page::Connecting) {
         return;
     }
     if (page_ == Page::Connected) {
@@ -275,7 +296,9 @@ void WifiMenu::update()
 
 void WifiMenu::printStatus() const
 {
-    if (page_ == Page::Connected) {
+    if (page_ == Page::Off) {
+        Serial.printf("Wi-Fi: disabled | Radio: %s\n", WiFi.getMode() == WIFI_OFF ? "off" : "active");
+    } else if (page_ == Page::Connected) {
         Serial.printf("Wi-Fi connected (%s). IP: %s\n",
                       usingSavedProfile_ ? "saved profile" : "manual", ip_.toString().c_str());
     } else {
@@ -464,6 +487,7 @@ void WifiMenu::handleKey(Keypad::Key key, bool shifted)
         }
         return;
     case Page::Scanning:
+    case Page::Off:
         return;
     case Page::Networks:
         break;
@@ -515,6 +539,7 @@ void WifiMenu::handleTap(int x, int y)
 {
     switch (page_) {
     case Page::Scanning:
+    case Page::Off:
         return;
     case Page::Networks: {
         const int count = static_cast<int>(networks_.size());
@@ -589,6 +614,10 @@ void WifiMenu::draw(Adafruit_GFX& display) const
 
     const bool haveSelection = !networks_.empty();
     switch (page_) {
+    case Page::Off:
+        line(display, 54, "Wi-Fi is off.");
+        line(display, 71, "Turn it on in Settings.");
+        return;
     case Page::Scanning:
         line(display, 54, "Scanning 2.4 GHz...");
         break;

@@ -8,16 +8,24 @@
 
 class SmsMenu {
 public:
-    enum class Action { None, Back, Contacts, Refresh, Unlock, Send };
+    enum class Action { None, Back, Contacts, Refresh, Unlock, Send, DeleteOne, DeleteAll };
     enum class Line { Checking, Ready, Locked, Unavailable };
+    enum class Store { Modem, Sim };
+    struct StoredMessage {
+        Sms::Message message;
+        Store store;
+        uint16_t index;
+    };
 
     void open();
     void setLine(Line line);
     void setRecipient(const char* number);
     void startInbox();
-    void addMessage(const Sms::Message& message);
+    void addMessage(const Sms::Message& message, Store store, uint16_t index);
     void finishInbox(bool complete);
     void sending(bool active, const char* message, bool sent = false);
+    void deletionResult(const char* status);
+    const StoredMessage* selectedMessage() const;
     bool showingInbox() const;
     bool editing() const;
     bool ready() const { return line_ == Line::Ready; }
@@ -30,7 +38,7 @@ public:
     bool takeRedraw();
 
 private:
-    enum class View { Inbox, Read, Recipient, Compose, Review };
+    enum class View { Inbox, Read, Recipient, Compose, Review, ConfirmDelete, ConfirmDeleteAll };
     static constexpr unsigned InboxLimit = 24;
     static constexpr unsigned Visible = 4;
     void select(int delta);
@@ -49,7 +57,7 @@ private:
     unsigned count_ = 0;
     unsigned selected_ = 0;
     uint32_t inboxSignature_ = 0;
-    Sms::Message inbox_[InboxLimit];
+    StoredMessage inbox_[InboxLimit]{};
     Reader::Pages pages_;
     char recipient_[Sms::NumberBytes]{};
     char text_[Sms::MaxComposeCharacters * 3 + 1]{};

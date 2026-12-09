@@ -213,6 +213,7 @@ const char* sourceLabel(Source selection)
     case Source::Wifi: return "Wi-Fi (NTP)";
     case Source::Gps: return "GPS";
     case Source::Manual: return "Manual";
+    case Source::Cellular: return "Cellular";
     }
     return "";
 }
@@ -235,6 +236,18 @@ SetResult setLocalTime(const LocalTime& local, ClockChoice choice)
     if (!setUtc(utc)) return SetResult::Failed;
     source = Source::Manual;
     return SetResult::Ok;
+}
+
+bool needsCellularTime()
+{
+    return source == Source::Unsynced;
+}
+
+bool setCellularUtc(time_t utc)
+{
+    if (utc <= 0 || (source != Source::Unsynced && source != Source::Cellular) || ntpUpdated.load() || !setUtc(utc)) return false;
+    source = Source::Cellular;
+    return true;
 }
 
 void update(bool wifiConnected, time_t gpsUtc)
@@ -279,7 +292,7 @@ void update(bool wifiConnected, time_t gpsUtc)
 
 Reading reading()
 {
-    Reading result{"--:--", "--.--.----", "", source, 0};
+    Reading result{"--:--", "--.--.----", "---", "", source, 0};
     if (source == Source::Unsynced) {
         return result;
     }
@@ -290,10 +303,20 @@ Reading reading()
         result.second = local.tm_sec;
         strftime(result.time, sizeof(result.time), "%H:%M", &local);
         strftime(result.date, sizeof(result.date), "%d.%m.%Y", &local);
+        strftime(result.weekday, sizeof(result.weekday), "%a", &local);
         strlcpy(result.zone, mode == Mode::Summer || local.tm_isdst > 0 ? "CEST" : "CET",
                 sizeof(result.zone));
     }
     return result;
+}
+
+void formatWithSeconds(const Reading& clock, char (&text)[9])
+{
+    if (clock.source == Source::Unsynced) {
+        strlcpy(text, "--:--:--", sizeof(text));
+        return;
+    }
+    snprintf(text, sizeof(text), "%.5s:%02u", clock.time, static_cast<unsigned>(clock.second % 60));
 }
 
 void printStatus()
@@ -301,6 +324,10 @@ void printStatus()
     const Reading clock = reading();
     Serial.printf("Time | %s %s %s | %s | %s\n", clock.date, clock.time, clock.zone,
                   modeLabel(mode), sourceLabel(clock.source));
+    char precise[9];
+    formatWithSeconds(clock, precise);
+    Serial.printf("Clock | %s %s %s %s | %s\n", clock.weekday, clock.date, precise, clock.zone,
+                  sourceLabel(clock.source));
     unsigned count = 0;
     for (const auto& server : configuredServers) {
         count += server[0] != '\0';

@@ -12,14 +12,18 @@
 #include "keypad_layout.h"
 #include "ui_layout.h"
 #include "weather.h"
+#include "wifi_menu.h"
 
 namespace {
 constexpr char SettingsNamespace[] = "tdeck-ui";
 constexpr char SettingsKey[] = "settings-v1";
 constexpr char PowerSavingKey[] = "power-save";
 constexpr char GpsSettingsKey[] = "gps-mode";
+constexpr char NetworkSettingsKey[] = "network-mode";
 constexpr uint8_t GpsDisabled = 1U << 0;
 constexpr uint8_t GpsOffOnLock = 1U << 1;
+constexpr uint8_t WifiDisabled = 1U << 0;
+constexpr uint8_t MobileDataDisabled = 1U << 1;
 constexpr uint8_t DisplayPwm = 0;
 constexpr uint8_t KeyboardPwm = 1;
 constexpr uint32_t PwmFrequency = 5000;
@@ -64,6 +68,7 @@ void DeviceSettings::begin()
     Preferences storage;
     uint8_t stored[5] = {};
     uint8_t gps = 0;
+    uint8_t network = 0;
     if (storage.begin(SettingsNamespace)) {
         const size_t size = storage.isKey(SettingsKey) ? storage.getBytes(SettingsKey, stored, sizeof(stored)) : 0;
         if (size >= 3 && size <= sizeof(stored) && stored[0] <= 100 &&
@@ -71,15 +76,20 @@ void DeviceSettings::begin()
             const auto timeMode = stored[3] < static_cast<uint8_t>(DeviceClock::Mode::Count) ?
                                   static_cast<DeviceClock::Mode>(stored[3]) : DeviceClock::Mode::Auto;
             legacyWeatherPlace_ = stored[4];
-            values_ = {stored[0], stored[1], stored[2] != 0, timeMode, false, true, false};
+            values_ = {stored[0], stored[1], stored[2] != 0, timeMode, false, true, false, true, true};
         }
         values_.powerSaving = storage.isKey(PowerSavingKey) && storage.getBool(PowerSavingKey);
         if (storage.isKey(GpsSettingsKey)) {
             gps = storage.getUChar(GpsSettingsKey, 0);
         }
+        if (storage.isKey(NetworkSettingsKey)) {
+            network = storage.getUChar(NetworkSettingsKey, 0);
+        }
     }
     values_.gpsEnabled = !(gps & GpsDisabled);
     values_.gpsOffWhenLocked = gps & GpsOffOnLock;
+    values_.wifiEnabled = !(network & WifiDisabled);
+    values_.mobileDataEnabled = !(network & MobileDataDisabled);
     Gps::begin(values_.gpsEnabled);
     saved_ = values_;
     DeviceClock::setMode(values_.timeMode);
@@ -156,7 +166,9 @@ bool DeviceSettings::save()
     const bool modeChanged = values_.powerSaving != saved_.powerSaving;
     const bool gpsChanged = values_.gpsEnabled != saved_.gpsEnabled ||
                             values_.gpsOffWhenLocked != saved_.gpsOffWhenLocked;
-    if (!uiChanged && !modeChanged && !gpsChanged) {
+    const bool networkChanged = values_.wifiEnabled != saved_.wifiEnabled ||
+                                values_.mobileDataEnabled != saved_.mobileDataEnabled;
+    if (!uiChanged && !modeChanged && !gpsChanged && !networkChanged) {
         return true;
     }
 
@@ -165,11 +177,14 @@ bool DeviceSettings::save()
                               static_cast<uint8_t>(values_.timeMode), legacyWeatherPlace_};
     const uint8_t gps = (values_.gpsEnabled ? 0 : GpsDisabled) |
                         (values_.gpsOffWhenLocked ? GpsOffOnLock : 0);
+    const uint8_t network = (values_.wifiEnabled ? 0 : WifiDisabled) |
+                            (values_.mobileDataEnabled ? 0 : MobileDataDisabled);
     Preferences storage;
     if (!storage.begin(SettingsNamespace) ||
         (uiChanged && storage.putBytes(SettingsKey, stored, sizeof(stored)) != sizeof(stored)) ||
         (modeChanged && storage.putBool(PowerSavingKey, values_.powerSaving) != 1) ||
-        (gpsChanged && storage.putUChar(GpsSettingsKey, gps) != 1)) {
+        (gpsChanged && storage.putUChar(GpsSettingsKey, gps) != 1) ||
+        (networkChanged && storage.putUChar(NetworkSettingsKey, network) != 1)) {
         notice_ = "Save failed. Try leaving again.";
         redraw_ = true;
         Serial.println("Device settings save failed.");
@@ -368,6 +383,20 @@ bool DeviceSettings::handleKey(char key)
         values_.gpsOffWhenLocked = key == 'd' || (key == Keypad::Enter && !values_.gpsOffWhenLocked);
         notice_ = "Applies to Normal lock mode.";
         printStatus();
+    } else if (row_ == WifiPower) {
+        const bool enabled = key == 'd' || (key == Keypad::Enter && !values_.wifiEnabled);
+        if (wifi_.setEnabled(enabled)) {
+            values_.wifiEnabled = enabled;
+            notice_ = enabled ? "Wi-Fi enabled." : "Wi-Fi radio off.";
+            printStatus();
+            wifi_.printStatus();
+        } else {
+            notice_ = "Could not turn off Wi-Fi.";
+        }
+    } else if (row_ == MobileData) {
+        values_.mobileDataEnabled = key == 'd' || (key == Keypad::Enter && !values_.mobileDataEnabled);
+        notice_ = values_.mobileDataEnabled ? "Mobile data enabled." : "Calls and SMS stay enabled.";
+        printStatus();
     } else if (row_ == TimeMode) {
         const int count = static_cast<int>(DeviceClock::Mode::Count);
         const int offset = key == 'a' ? count - 1 : 1;
@@ -433,7 +462,7 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
     constexpr int Left = 12;
     const char* labels[] = {"Display light", "Keyboard light", "Vibrations", "Test vibration",
                             "Time mode", "NTP servers", "Weather place", "Lock mode", "Audio", "LoRa",
-                            "Tile order", "GPS", "GPS on lock", "Set date/time"};
+                            "Tile order", "GPS", "GPS on lock", "Set date/time", "Wi-Fi", "Mobile data"};
     const String values[] = {
         String(values_.display) + "%",
         String(values_.keyboard) + "%",
@@ -449,6 +478,8 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
         values_.gpsEnabled ? "On" : "Off",
         values_.gpsOffWhenLocked ? "Power off" : "Keep on",
         "Set",
+        values_.wifiEnabled ? "On" : "Off",
+        values_.mobileDataEnabled ? "On" : "Off",
     };
 
     display.setTextSize(1);
@@ -501,11 +532,12 @@ void DeviceSettings::printStatus() const
 {
     const char* lights = lightOverride_ == LightOverride::Held ? "hold" :
                         lightOverride_ == LightOverride::Timed ? "timed" : "normal";
-    Serial.printf("Settings | Display: %u%% (PWM %lu) | Keyboard: %u%% (PWM %lu) | Vibrations: %s | DRV2605: %s | Lights: %s | Lock mode: %s | GPS: %s | GPS on lock: %s\n",
+    Serial.printf("Settings | Display: %u%% (PWM %lu) | Keyboard: %u%% (PWM %lu) | Vibrations: %s | DRV2605: %s | Lights: %s | Lock mode: %s | GPS: %s | GPS on lock: %s | Wi-Fi: %s | Mobile data: %s\n",
                   static_cast<unsigned>(values_.display), static_cast<unsigned long>(ledcRead(DisplayPwm)),
                   static_cast<unsigned>(values_.keyboard), static_cast<unsigned long>(ledcRead(KeyboardPwm)),
                   values_.vibrations ? "On" : "Off",
                   motorReady_ ? "ready" : (values_.vibrations ? "unavailable" : "off"), lights,
                   values_.powerSaving ? "Power saver" : "Normal", values_.gpsEnabled ? "On" : "Off",
-                  values_.gpsOffWhenLocked ? "Power off" : "Keep on");
+                  values_.gpsOffWhenLocked ? "Power off" : "Keep on",
+                  values_.wifiEnabled ? "On" : "Off", values_.mobileDataEnabled ? "On" : "Off");
 }

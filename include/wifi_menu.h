@@ -8,9 +8,10 @@
 
 class WifiMenu {
 public:
-    enum class Page { Scanning, Networks, Password, Connecting, Connected };
+    enum class Page { Scanning, Networks, Password, Connecting, Connected, Off };
 
     void begin();
+    bool setEnabled(bool enabled);
     bool suspendForSleep();
     void resumeAfterSleep();
     void startScan(const char* notice = "");

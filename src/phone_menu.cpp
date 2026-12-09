@@ -1,16 +1,30 @@
 #include "phone_menu.h"
 
+#include <time.h>
+
+#include "reader_pages.h"
 #include "ui_layout.h"
 
 namespace {
 constexpr Ui::Rect Back{12, 270, 104, 35};
 constexpr Ui::Rect Confirm{124, 270, 104, 35};
 constexpr Ui::Rect End{12, 220, 216, 37};
+constexpr Ui::Rect Recents{12, 237, 216, 26};
+constexpr Ui::Rect Clear{142, 41, 86, 20};
+constexpr Ui::Rect RecentBack{12, 270, 66, 35};
+constexpr Ui::Rect Previous{87, 270, 66, 35};
+constexpr Ui::Rect Next{162, 270, 66, 35};
+constexpr int RecentRows = 5;
 constexpr const char* Keys[] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "+", "0", "Del"};
 
 Ui::Rect digitButton(int index)
 {
     return {12 + index % 3 * 74, 102 + index / 3 * 34, 68, 30};
+}
+
+Ui::Rect recentRow(unsigned slot)
+{
+    return {12, 63 + static_cast<int>(slot) * 39, 216, 36};
 }
 
 void printAt(Adafruit_GFX& display, int y, const char* text)
@@ -22,14 +36,13 @@ void printAt(Adafruit_GFX& display, int y, const char* text)
 
 void PhoneMenu::open(const char* number)
 {
-    length_ = 0;
-    number_[0] = '\0';
-    caller_[0] = '\0';
-    call_ = Call::Idle;
+    view_ = View::Dialer;
+    if (busy()) {
+        redraw_ = true;
+        return;
+    }
     line_ = Line::Checking;
-    incoming_ = false;
-    notice_ = "";
-    for (const char* digit = number; *digit; ++digit) append(*digit);
+    setNumber(number);
     redraw_ = true;
 }
 
@@ -47,6 +60,7 @@ void PhoneMenu::setCall(Call call, const char* number)
     }
     if (call == Call::Incoming) incoming_ = true;
     else if (call == Call::Idle) incoming_ = false;
+    if (call != Call::Idle) view_ = View::Dialer;
     call_ = call;
     setNotice("");
     printStatus();
@@ -58,6 +72,15 @@ void PhoneMenu::setNotice(const char* notice)
     redraw_ = true;
 }
 
+void PhoneMenu::clearHistory()
+{
+    if (busy() || view_ != View::ConfirmClear) return;
+    const bool cleared = history_.clear();
+    view_ = View::Recents;
+    recent_ = 0;
+    setNotice(cleared ? "Call history cleared." : "Could not clear call history.");
+}
+
 void PhoneMenu::append(char key)
 {
     if (((key >= '0' && key <= '9') || (key == '+' && !length_)) && length_ + 1 < sizeof(number_)) {
@@ -67,11 +90,71 @@ void PhoneMenu::append(char key)
     }
 }
 
+void PhoneMenu::setNumber(const char* number)
+{
+    length_ = 0;
+    number_[0] = '\0';
+    setNotice("");
+    for (const char* digit = number; *digit; ++digit) append(*digit);
+}
+
+void PhoneMenu::moveRecent(int delta)
+{
+    if (!history_.count()) return;
+    recent_ = constrain(static_cast<int>(recent_) + delta, 0, static_cast<int>(history_.count()) - 1);
+    redraw_ = true;
+}
+
+void PhoneMenu::useRecent()
+{
+    if (recent_ >= history_.count()) return;
+    const auto& entry = history_.at(recent_);
+    if (!entry.number[0]) {
+        setNotice("No number available for this call.");
+        return;
+    }
+    view_ = View::Dialer;
+    setNumber(entry.number);
+}
+
 PhoneMenu::Action PhoneMenu::handleKey(Keypad::Key key)
 {
     if (busy()) {
         if (key.normal == Keypad::Enter && call_ == Call::Incoming) return Action::Answer;
         if (key.normal == Keypad::Delete && call_ != Call::Ending) return Action::End;
+        return Action::None;
+    }
+    if (view_ == View::ConfirmClear) {
+        if (key.normal == Keypad::Enter) return Action::ClearHistory;
+        if (key.normal == Keypad::Delete || key.normal == Keypad::Alt || key.normal == 27) {
+            view_ = View::Recents;
+            setNotice("");
+        }
+        return Action::None;
+    }
+    if (view_ == View::Recents) {
+        switch (key.normal) {
+        case Keypad::Alt: case Keypad::Delete: case 27: view_ = View::Dialer; setNotice(""); break;
+        case 'd':
+            if (history_.count()) {
+                view_ = View::ConfirmClear;
+                setNotice("");
+                Serial.println("Phone history | Awaiting clear confirmation");
+            }
+            break;
+        case 'w': moveRecent(-1); break;
+        case 's': moveRecent(1); break;
+        case 'q': moveRecent(-RecentRows); break;
+        case 'p': moveRecent(RecentRows); break;
+        case Keypad::Enter: useRecent(); break;
+        }
+        return Action::None;
+    }
+    if (key.normal == Keypad::Sym) {
+        view_ = View::Recents;
+        recent_ = 0;
+        setNotice("");
+        history_.printStatus();
         return Action::None;
     }
     if (key.normal == Keypad::Alt || key.normal == 27) return Action::Back;
@@ -96,6 +179,27 @@ PhoneMenu::Action PhoneMenu::handleTap(int x, int y)
         if (Confirm.contains(x, y) && call_ == Call::Incoming) return Action::Answer;
         return Action::None;
     }
+    if (view_ == View::ConfirmClear) {
+        if (Back.contains(x, y)) return handleKey({27, 0, 0});
+        if (Confirm.contains(x, y)) return handleKey({Keypad::Enter, 0, 0});
+        return Action::None;
+    }
+    if (view_ == View::Recents) {
+        if (Clear.contains(x, y)) return handleKey({'d', 0, 0});
+        if (RecentBack.contains(x, y)) return handleKey({27, 0, 0});
+        if (Previous.contains(x, y)) return handleKey({'q', 0, 0});
+        if (Next.contains(x, y)) return handleKey({'p', 0, 0});
+        const unsigned first = recent_ / RecentRows * RecentRows;
+        for (unsigned i = 0; i < RecentRows && first + i < history_.count(); ++i) {
+            if (recentRow(i).contains(x, y)) {
+                recent_ = first + i;
+                useRecent();
+                break;
+            }
+        }
+        return Action::None;
+    }
+    if (Recents.contains(x, y)) return handleKey({Keypad::Sym, 0, 0});
     if (Back.contains(x, y)) return Action::Back;
     if (Confirm.contains(x, y)) return handleKey({Keypad::Enter, 0, 0});
     for (int i = 0; i < 12; ++i) {
@@ -129,6 +233,16 @@ const char* PhoneMenu::lineLabel() const
 void PhoneMenu::draw(Adafruit_GFX& display) const
 {
     display.setTextSize(1);
+    if (view_ == View::ConfirmClear) {
+        printAt(display, 51, "Clear all call history?");
+        Ui::button(display, Back, "Cancel");
+        Ui::button(display, Confirm, "Clear history");
+        return;
+    }
+    if (view_ == View::Recents) {
+        drawRecents(display);
+        return;
+    }
     printAt(display, 51, busy() ? callLabel() : lineLabel());
     const char* number = incoming_ ? caller_ : number_;
     if (const auto* contact = Contacts::findByNumber(number)) {
@@ -141,15 +255,64 @@ void PhoneMenu::draw(Adafruit_GFX& display) const
         if (call_ == Call::Incoming) Ui::button(display, Confirm, "Answer");
     } else {
         for (int i = 0; i < 12; ++i) Ui::button(display, digitButton(i), Keys[i]);
+        Ui::button(display, Recents, "Sym Recents");
         Ui::button(display, Back, "Back");
         Ui::button(display, Confirm, line_ == Line::Locked ? "Unlock SIM" : line_ == Line::Ready ? "Call" : "Refresh");
     }
     display.setTextSize(1);
-    printAt(display, 249, notice_);
+    printAt(display, 310, notice_);
+}
+
+void PhoneMenu::drawRecents(Adafruit_GFX& display) const
+{
+    display.setCursor(12, 48);
+    display.printf("Recents (%u)", static_cast<unsigned>(history_.count()));
+    if (history_.count()) Ui::button(display, Clear, "D Clear all");
+    if (!history_.count()) printAt(display, 73, "No call history yet.");
+    const unsigned first = recent_ / RecentRows * RecentRows;
+    for (unsigned i = 0; i < RecentRows && first + i < history_.count(); ++i) {
+        const auto row = recentRow(i);
+        const auto& entry = history_.at(first + i);
+        display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
+        if (recent_ == first + i) display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
+        display.setCursor(21, row.y + 4);
+        display.print(PhoneHistory::label(entry.kind));
+        char caller[35];
+        const auto* contact = Contacts::findByNumber(entry.number);
+        Reader::displayText(contact ? contact->name : entry.number[0] ? entry.number : "Unknown number",
+                            caller, sizeof(caller));
+        display.setCursor(21, row.y + 14);
+        display.print(caller);
+
+        char stamp[24] = "Time unknown";
+        time_t utc = entry.utc;
+        tm local{};
+        if (utc && localtime_r(&utc, &local)) strftime(stamp, sizeof(stamp), "%d.%m.%Y %H:%M", &local);
+        display.setCursor(21, row.y + 24);
+        display.print(stamp);
+        if (entry.kind == PhoneHistory::Kind::Incoming || entry.kind == PhoneHistory::Kind::Outgoing) {
+            display.printf("   %lu:%02lu", static_cast<unsigned long>(entry.seconds / 60),
+                           static_cast<unsigned long>(entry.seconds % 60));
+        }
+    }
+    Ui::button(display, RecentBack, "Back");
+    if (first) Ui::button(display, Previous, "Q Prev");
+    if (first + RecentRows < history_.count()) Ui::button(display, Next, "P Next");
+    if (notice_[0]) printAt(display, 310, notice_);
+    else if (!history_.stored()) printAt(display, 310, "History storage unavailable");
+    else if (history_.count()) printAt(display, 310, "Enter fills the dialer");
 }
 
 void PhoneMenu::printStatus() const
 {
+    if (view_ == View::Recents) {
+        history_.printStatus();
+        return;
+    }
+    if (view_ == View::ConfirmClear) {
+        Serial.println("Phone history | Awaiting clear confirmation");
+        return;
+    }
     Serial.printf("Phone | %s | %s | Number length: %u\n", lineLabel(), callLabel(), length_);
 }
 

@@ -6,7 +6,9 @@ The top bar shows the Wi-Fi connection state, battery percentage, and charging s
 
 ## Date and time
 
-Home shows the local time, date, and time zone. The clock synchronizes over Wi-Fi with NTP or uses UTC from a valid GPS fix when network time is unavailable. It keeps running while the device is powered after either source has synchronized it. Diagnostics shows the last sync source. Send `t` over USB serial to see the date, time, zone, and source.
+Home and the lock screen show the local time, weekday, and date. Open **Clock** from Home or press the physical **T** key to see seconds, the time zone, and the current time source.
+
+The clock synchronizes over Wi-Fi with NTP or uses UTC from a valid GPS fix when NTP is unavailable. With an unlocked SIM and a registered modem, the clock can also use cellular network time (NITZ). If the modem has no valid network time and an active mobile data connection, it can query the configured NTP servers over mobile data. Cellular time fills in an unset clock and leaves an existing Wi-Fi, GPS, or manual time in use. The saved local-time and summer-time rules still apply. Diagnostics shows the last sync source. Send `t` over USB serial to read the clock.
 
 When network time is unavailable, open **Settings → Set date/time**. Enter the local date and time as `DD.MM.YYYY HH:MM` using the number symbols on the keyboard or the touch keypad. Tap **Save** or press **Enter**. In **Auto (CZ)**, a time that occurs twice in autumn asks you to choose **CET** or **CEST**. A time skipped in spring is rejected. Manual entry sets the system clock used by HTTPS and appears as **Manual** in Diagnostics. NTP or GPS can update it when they sync. Enter the time again after restarting if no automatic source has synchronized.
 
@@ -24,7 +26,7 @@ Tap **Lock** on Home or press **L** to lock the device. The e-paper shows the lo
 
 Press **Space** to light the screen and keyboard for ten seconds. Press it again to end the preview early. Hold **Space** and press **L** to keep both lights on until you repeat the shortcut or turn off the device. These shortcuts work while locked and use temporary brightness when a saved light level is zero. The processor stays awake while the shortcut is keeping the lights on. Space and L retain their normal text-entry behavior in the Wi-Fi and NTP editors.
 
-In **Settings → Lock mode**, choose **Normal** or **Power saver**. **Normal** is the default and keeps the processor, Wi-Fi, and enabled LoRa radio active while locked. New public LoRa messages appear below the cached forecast. **Power saver** pauses Wi-Fi, GPS, and LoRa and puts the ESP32-S3 in light sleep between clock updates and key events. Unlocking restores the paused services. The clock keeps running from its last synchronization.
+In **Settings → Lock mode**, choose **Normal** or **Power saver**. **Normal** is the default and keeps the processor, enabled Wi-Fi and LoRa, and any active modem running while locked. New public LoRa messages appear below the cached forecast. **Power saver** pauses Wi-Fi, GPS, and LoRa, turns off the modem, and puts the ESP32-S3 in light sleep between clock updates and key events. The clock keeps running from its last synchronization.
 
 In **Settings → GPS**, choose **On** or **Off**. Off cuts power to the receiver and is saved when leaving Settings. **Settings → GPS on lock → Power off** turns an enabled GPS receiver off during a **Normal** lock while Wi-Fi and LoRa stay active. Unlock with **U** to restart the receiver. **Keep on** leaves GPS active in Normal when it is enabled. USB serial `n` reports whether GPS is off, paused while locked, or receiving data.
 
@@ -52,7 +54,9 @@ On startup, the device tries the saved network first. If it has no profile or ca
 
 ## Device settings
 
-Open Settings from Home or press **G** from the Wi-Fi list or IP screen. Tap **Prev/Next** or press **Q/P** to change the whole page. Settings shows six rows per page and two rows on the last page. **W/S** moves one row at a time and changes the page when the selection crosses a page boundary. Tap **−/+** or press **A/D** to adjust the display front light and keyboard backlight in 10% steps.
+Open Settings from Home or press **G** from the Wi-Fi list or IP screen. Tap **Prev/Next** or press **Q/P** to change the whole page. **W/S** moves one row at a time and changes the page when the selection crosses a page boundary. Tap **−/+** or press **A/D** to adjust the display front light and keyboard backlight in 10% steps.
+
+**Wi-Fi** turns off the ESP32 radio and keeps the saved network profile. Turning it back on attempts to reconnect. **Mobile data** controls whether the firmware can make requests such as NTP over the modem's data connection. The modem remains registered for calls, SMS, and operator-provided time. Both settings save when leaving Settings.
 
 Tap **Vibrations** or press **Enter** on that row to toggle feedback. **A** turns it off and **D** turns it on. With vibrations enabled, tap **Test vibration** or press **Enter** on that row to play a brief double click. Leaving Settings saves the values for the next boot. **H** and **Del** both save and return home.
 
@@ -114,9 +118,17 @@ USB serial `j` shows the radio state and counters, including when locked in **No
 
 Open **Contacts** from Home or press **V**. The device stores up to 48 contacts in internal flash without using a SIM or network. Choose **New contact** or press **N**. Type the name, press **Enter** to move to the number, and press **Enter** again to save. The number field maps the keyboard's number symbols directly. In names, use **Shift** for capital letters and **Sym** to add or cycle a Czech accent on the last letter.
 
+Use **F** to search by name or number. Name search ignores case and Czech accents. Number search ignores common formatting and recognizes Czech local numbers with or without the `+420` prefix. **Enter** keeps the filter and returns to list navigation. Use **W/S** and **Enter** to open a result or **E** to edit it. In a contact's details, tap **Delete** or press **D**, then use **Confirm delete** or **Enter**.
+
 ## Phone
 
-Open **Phone** from Home or press the physical **Y** key. **Dial** in a contact's details, or **C** on that screen, opens Phone with the number filled in. Enter or edit a number with the touch keypad or the keyboard's number symbols. Tap **Call** or press **Enter** to start a voice call. Unlock a PIN-protected SIM when prompted. Keep Phone open for incoming calls. Use **Answer** or **Enter** to take the call, and **End call**, **Decline**, or **Del** while a call is shown to hang up. The modem audio uses the shared speaker or headphone jack according to the current audio output preference. Voice availability depends on the modem and carrier.
+Open **Phone** from Home or press the physical **Y** key. **Dial** in a contact's details, or **C** on that screen, opens Phone with the number filled in. Enter or edit a number with the touch keypad or the keyboard's number symbols. Tap **Call** or press **Enter** to start a voice call. Unlock a PIN-protected SIM when prompted. The modem audio uses the shared speaker or headphone jack according to the current audio output preference. Voice availability depends on the modem and carrier.
+
+Open **Recents** in Phone with **Sym** or by touch. The device retains up to 32 calls across restarts, including answered and missed incoming calls and connected and unconnected outgoing calls. It records incoming calls while the modem stays powered and the SIM is unlocked, including while another app is open. An entry with a known number fills the dialer when tapped or selected with **Enter**. Press **Call** separately to dial. Entries show the local time if the clock was set at the start of the call and the duration if the call connected. History starts with calls observed by this firmware.
+
+In **Recents**, tap **Clear all** or press **D**, then confirm to clear the saved call history.
+
+Incoming calls appear over the current screen while the modem is active, including on the lock screen in **Normal** mode. Tap **Answer** or press **Enter** to take the call. Tap **Decline** or press **Del** to decline, or use **Del** during the call to end it. The previous screen reappears after the call.
 
 ## SMS
 
@@ -124,7 +136,7 @@ Open **SMS** from Home or press the physical **J** key. Unlock the SIM when prom
 
 Choose **New** or press **N**. Type the recipient's number or use **Sym** to choose a recipient from Contacts. **Reply** fills the sender's number when it is dialable. Type the message on the physical keyboard. **Alt** switches to symbols, **Sym** adds a Czech accent, and **Shift + Enter** inserts a line break. A single outgoing UCS-2 message supports up to 70 characters. **Review** opens a confirmation screen before **Send** submits the message to the modem. USB status shows counts and send results without printing message bodies or phone numbers.
 
-Use **F** to search by name or number. Name search ignores case and Czech accents. Number search ignores common formatting and recognizes Czech local numbers with or without the `+420` prefix. **Enter** keeps the filter and returns to list navigation. Use **W/S** and **Enter** to open a result, **E** to edit it, or **D** to open the delete confirmation.
+Tap **Delete** or press **D** while reading an SMS, then confirm to delete that stored message or numbered part. In the inbox, tap **Delete all** or press **D**, then confirm to remove every stored SMS from both the modem and SIM.
 
 ## Calculator
 

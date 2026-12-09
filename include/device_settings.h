@@ -5,8 +5,11 @@
 
 #include "device_clock.h"
 
+class WifiMenu;
+
 class DeviceSettings {
 public:
+    explicit DeviceSettings(WifiMenu& wifi) : wifi_(wifi) {}
     void begin();
     void open(bool keepSelection = false);
     void powerDown();
@@ -31,6 +34,8 @@ public:
     bool powerSaving() const { return values_.powerSaving; }
     bool gpsEnabled() const { return values_.gpsEnabled; }
     bool gpsOffWhenLocked() const { return values_.gpsOffWhenLocked; }
+    bool wifiEnabled() const { return values_.wifiEnabled; }
+    bool mobileDataEnabled() const { return values_.mobileDataEnabled; }
     void update();
     bool takeRedraw();
     void draw(Adafruit_GFX& display) const;
@@ -41,7 +46,7 @@ private:
     enum class LightOverride : uint8_t { None, Timed, Held };
     enum Row : uint8_t { DisplayLight, KeyboardLight, Vibrations, VibrationTest, TimeMode, NtpServers,
                          WeatherPlace, LockMode, AudioSettings, MeshSettings, TileOrder, GpsPower, GpsOnLock,
-                         ManualClock, RowCount };
+                         ManualClock, WifiPower, MobileData, RowCount };
     struct Values {
         uint8_t display;
         uint8_t keyboard;
@@ -50,6 +55,8 @@ private:
         bool powerSaving;
         bool gpsEnabled;
         bool gpsOffWhenLocked;
+        bool wifiEnabled;
+        bool mobileDataEnabled;
     };
 
     void applyLights() const;
@@ -62,6 +69,7 @@ private:
     int firstRowOnPage() const;
     static int endOfPage(int first);
 
+    WifiMenu& wifi_;
     Values values_{};
     Values saved_{};
     uint8_t legacyWeatherPlace_ = 0;

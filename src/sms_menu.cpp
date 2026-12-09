@@ -12,6 +12,7 @@ constexpr Ui::Rect Right{124, 270, 104, 35};
 constexpr Ui::Rect ContactsButton{12, 216, 216, 34};
 constexpr Ui::Rect Previous{12, 232, 60, 28};
 constexpr Ui::Rect Next{168, 232, 60, 28};
+constexpr Ui::Rect Delete{78, 232, 84, 28};
 
 Ui::Rect smsRow(unsigned row) { return {12, 66 + static_cast<int>(row) * 40, 216, 36}; }
 
@@ -73,15 +74,15 @@ void SmsMenu::startInbox()
     limited_ = false;
 }
 
-void SmsMenu::addMessage(const Sms::Message& message)
+void SmsMenu::addMessage(const Sms::Message& message, Store store, uint16_t index)
 {
     unsigned slot = 0;
-    while (slot < count_ && strcmp(message.timestamp, inbox_[slot].timestamp) <= 0) ++slot;
+    while (slot < count_ && strcmp(message.timestamp, inbox_[slot].message.timestamp) <= 0) ++slot;
     if (count_ == InboxLimit) limited_ = true;
     if (slot == InboxLimit) return;
     if (count_ < InboxLimit) ++count_;
     for (unsigned i = count_ - 1; i > slot; --i) inbox_[i] = inbox_[i - 1];
-    inbox_[slot] = message;
+    inbox_[slot] = {message, store, index};
 }
 
 void SmsMenu::finishInbox(bool complete)
@@ -108,6 +109,17 @@ void SmsMenu::sending(bool active, const char* message, bool sent)
     notice(message);
 }
 
+void SmsMenu::deletionResult(const char* status)
+{
+    view_ = View::Inbox;
+    notice(status);
+}
+
+const SmsMenu::StoredMessage* SmsMenu::selectedMessage() const
+{
+    return selected_ < count_ ? &inbox_[selected_] : nullptr;
+}
+
 bool SmsMenu::showingInbox() const { return view_ == View::Inbox; }
 bool SmsMenu::editing() const { return view_ == View::Recipient || view_ == View::Compose; }
 
@@ -121,7 +133,7 @@ void SmsMenu::openMessage()
 {
     if (!count_) return;
     view_ = View::Read;
-    pages_.reset(inbox_[selected_].text);
+    pages_.reset(inbox_[selected_].message.text);
     notice("");
 }
 
@@ -153,13 +165,15 @@ SmsMenu::Action SmsMenu::handleKey(Keypad::Key key, bool shifted)
         if (ch == 'r' || (enter && line_ != Line::Ready)) return Action::Refresh;
         if (line_ != Line::Ready) break;
         if (ch == 'n') newDraft();
+        else if (ch == 'd') { view_ = View::ConfirmDeleteAll; notice(""); }
         else if (enter) openMessage();
         else if (ch == 'w' || ch == 's') select(ch == 's' ? 1 : -1);
         else if (ch == 'q' || ch == 'p') select(ch == 'p' ? static_cast<int>(Visible) : -static_cast<int>(Visible));
         break;
     case View::Read:
         if (back || ch == Keypad::Delete) { view_ = View::Inbox; notice(""); }
-        else if (ch == 'r') newDraft(inbox_[selected_].sender);
+        else if (ch == 'r') newDraft(inbox_[selected_].message.sender);
+        else if (ch == 'd') { view_ = View::ConfirmDelete; notice(""); }
         else if (ch == 'q' && pages_.page()) redraw_ |= pages_.goTo(pages_.page() - 1);
         else if (ch == 'p' || enter) redraw_ |= pages_.goTo(pages_.page() + 1);
         break;
@@ -201,6 +215,14 @@ SmsMenu::Action SmsMenu::handleKey(Keypad::Key key, bool shifted)
         if (back || ch == Keypad::Delete) { view_ = View::Compose; notice(""); }
         else if (enter) return Action::Send;
         break;
+    case View::ConfirmDelete:
+    case View::ConfirmDeleteAll:
+        if (enter) return view_ == View::ConfirmDelete ? Action::DeleteOne : Action::DeleteAll;
+        if (back || ch == Keypad::Delete) {
+            view_ = view_ == View::ConfirmDelete ? View::Read : View::Inbox;
+            notice("");
+        }
+        break;
     }
     return Action::None;
 }
@@ -209,6 +231,7 @@ SmsMenu::Action SmsMenu::handleTap(int x, int y)
 {
     if (sending_) return Action::None;
     if (view_ == View::Inbox) {
+        if (Delete.contains(x, y)) return handleKey({'d', 0, 0}, false);
         if (Left.contains(x, y)) return Action::Refresh;
         if (Right.contains(x, y)) return handleKey({line_ == Line::Ready ? 'n' : Keypad::Enter, 0, 0}, false);
         if (Previous.contains(x, y) || Next.contains(x, y)) {
@@ -219,6 +242,7 @@ SmsMenu::Action SmsMenu::handleTap(int x, int y)
             if (smsRow(i).contains(x, y)) { selected_ = first + i; openMessage(); break; }
         }
     } else {
+        if (view_ == View::Read && Delete.contains(x, y)) return handleKey({'d', 0, 0}, false);
         if (view_ == View::Recipient && ContactsButton.contains(x, y)) return Action::Contacts;
         if (view_ == View::Read && Previous.contains(x, y)) return handleKey({'q', 0, 0}, false);
         if (view_ == View::Read && Next.contains(x, y)) return handleKey({'p', 0, 0}, false);
@@ -235,6 +259,8 @@ const char* SmsMenu::viewLabel() const
     case View::Read: return "Read";
     case View::Recipient: return "Recipient";
     case View::Compose: return "Compose";
+    case View::ConfirmDelete: return "Confirm delete";
+    case View::ConfirmDeleteAll: return "Confirm delete all";
     default: return "Review";
     }
 }
@@ -259,7 +285,7 @@ void SmsMenu::draw(Adafruit_GFX& display) const
         const unsigned first = selected_ / Visible * Visible;
         for (unsigned i = 0; i < Visible && first + i < count_; ++i) {
             const auto row = smsRow(i);
-            const auto& sms = inbox_[first + i];
+            const auto& sms = inbox_[first + i].message;
             display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
             if (selected_ == first + i) display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
             printPreview(display, 21, row.y + 7, contactLabel(sms.sender), 33);
@@ -272,8 +298,9 @@ void SmsMenu::draw(Adafruit_GFX& display) const
         if (line_ == Line::Ready || line_ == Line::Locked) {
             Ui::button(display, Right, line_ == Line::Ready ? "N New" : "Unlock SIM");
         }
+        if (line_ == Line::Ready) Ui::button(display, Delete, "D Delete all");
     } else if (view_ == View::Read) {
-        const auto& sms = inbox_[selected_];
+        const auto& sms = inbox_[selected_].message;
         printPreview(display, 12, 47, contactLabel(sms.sender), 35);
         display.setCursor(12, 62);
         display.print(sms.timestamp);
@@ -285,6 +312,14 @@ void SmsMenu::draw(Adafruit_GFX& display) const
         if (pages_.page() + 1 < pages_.count()) Ui::button(display, Next, "P Next");
         Ui::button(display, Left, "Back");
         Ui::button(display, Right, "R Reply");
+        Ui::button(display, Delete, "D Delete");
+    } else if (view_ == View::ConfirmDelete || view_ == View::ConfirmDeleteAll) {
+        const bool all = view_ == View::ConfirmDeleteAll;
+        printAt(display, 12, 49, all ? "Delete all stored SMS?" : "Delete this SMS?");
+        if (all) printAt(display, 12, 67, "Includes all SMS on modem and SIM.");
+        else printPreview(display, 12, 67, inbox_[selected_].message.text, 35);
+        Ui::button(display, Left, "Cancel");
+        Ui::button(display, Right, all ? "Delete all" : "Delete");
     } else {
         printAt(display, 12, 47, viewLabel());
         printAt(display, 12, 64, recipient_[0] ? recipient_ : "Enter the recipient number");
