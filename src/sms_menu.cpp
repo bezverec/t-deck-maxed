@@ -41,9 +41,10 @@ void SmsMenu::open()
 {
     view_ = View::Inbox;
     line_ = Line::Checking;
-    count_ = selected_ = 0;
+    inbox_.reset();
+    selected_ = 0;
     inboxSignature_ = 0;
-    limited_ = false;
+    readText_.clear();
     recipient_[0] = text_[0] = '\0';
     sending_ = false;
     notice("");
@@ -70,29 +71,21 @@ void SmsMenu::setRecipient(const char* number)
 
 void SmsMenu::startInbox()
 {
-    count_ = 0;
-    limited_ = false;
+    inbox_.reset();
 }
 
-void SmsMenu::addMessage(const Sms::Message& message, Store store, uint16_t index)
+void SmsMenu::addMessage(const Sms::Message& message, Sms::Store store, uint16_t index)
 {
-    unsigned slot = 0;
-    while (slot < count_ && strcmp(message.timestamp, inbox_[slot].message.timestamp) <= 0) ++slot;
-    if (count_ == InboxLimit) limited_ = true;
-    if (slot == InboxLimit) return;
-    if (count_ < InboxLimit) ++count_;
-    for (unsigned i = count_ - 1; i > slot; --i) inbox_[i] = inbox_[i - 1];
-    inbox_[slot] = {message, store, index};
+    inbox_.add(message, store, index);
 }
 
 void SmsMenu::finishInbox(bool complete)
 {
-    const auto* snapshot = reinterpret_cast<const unsigned char*>(inbox_);
-    uint32_t signature = 2166136261U ^ limited_;
-    for (size_t i = 0; i < count_ * sizeof(*inbox_); ++i) signature = (signature ^ snapshot[i]) * 16777619U;
+    inbox_.finish();
+    const uint32_t signature = inbox_.signature();
     redraw_ |= signature != inboxSignature_;
     inboxSignature_ = signature;
-    if (selected_ >= count_) selected_ = count_ ? count_ - 1 : 0;
+    if (selected_ >= inbox_.size()) selected_ = inbox_.size() ? inbox_.size() - 1 : 0;
     constexpr char ReadError[] = "Could not read all SMS storage.";
     const bool displayingError = strcmp(notice_, ReadError) == 0;
     if (!complete && !displayingError) notice("Could not read all SMS storage.");
@@ -111,13 +104,20 @@ void SmsMenu::sending(bool active, const char* message, bool sent)
 
 void SmsMenu::deletionResult(const char* status)
 {
+    sending_ = false;
     view_ = View::Inbox;
     notice(status);
 }
 
-const SmsMenu::StoredMessage* SmsMenu::selectedMessage() const
+void SmsMenu::deleting()
 {
-    return selected_ < count_ ? &inbox_[selected_] : nullptr;
+    sending_ = true;
+    notice("Deleting SMS...");
+}
+
+const Sms::Inbox::Entry* SmsMenu::selectedMessage() const
+{
+    return selected_ < inbox_.size() ? &inbox_.at(selected_) : nullptr;
 }
 
 bool SmsMenu::showingInbox() const { return view_ == View::Inbox; }
@@ -125,15 +125,20 @@ bool SmsMenu::editing() const { return view_ == View::Recipient || view_ == View
 
 void SmsMenu::select(int delta)
 {
-    if (count_) selected_ = constrain(static_cast<int>(selected_) + delta, 0, static_cast<int>(count_) - 1);
+    if (inbox_.size()) selected_ = constrain(static_cast<int>(selected_) + delta, 0, static_cast<int>(inbox_.size()) - 1);
     redraw_ = true;
 }
 
 void SmsMenu::openMessage()
 {
-    if (!count_) return;
+    const auto* entry = selectedMessage();
+    if (!entry) return;
     view_ = View::Read;
-    pages_.reset(inbox_[selected_].message.text);
+    readText_ = inbox_.text(*entry);
+    readText_.push_back('\0');
+    // The e-paper font uses single-byte glyphs. Convert before wrapping lines.
+    Reader::displayText(readText_.c_str(), &readText_[0], readText_.size());
+    pages_.reset(readText_.c_str());
     notice("");
 }
 
@@ -172,7 +177,7 @@ SmsMenu::Action SmsMenu::handleKey(Keypad::Key key, bool shifted)
         break;
     case View::Read:
         if (back || ch == Keypad::Delete) { view_ = View::Inbox; notice(""); }
-        else if (ch == 'r') newDraft(inbox_[selected_].message.sender);
+        else if (ch == 'r') newDraft(part(inbox_.at(selected_).latest).message.sender);
         else if (ch == 'd') { view_ = View::ConfirmDelete; notice(""); }
         else if (ch == 'q' && pages_.page()) redraw_ |= pages_.goTo(pages_.page() - 1);
         else if (ch == 'p' || enter) redraw_ |= pages_.goTo(pages_.page() + 1);
@@ -238,7 +243,7 @@ SmsMenu::Action SmsMenu::handleTap(int x, int y)
             select(Previous.contains(x, y) ? -static_cast<int>(Visible) : static_cast<int>(Visible));
         }
         const unsigned first = selected_ / Visible * Visible;
-        for (unsigned i = 0; i < Visible && first + i < count_; ++i) {
+        for (unsigned i = 0; i < Visible && first + i < inbox_.size(); ++i) {
             if (smsRow(i).contains(x, y)) { selected_ = first + i; openMessage(); break; }
         }
     } else {
@@ -280,31 +285,44 @@ void SmsMenu::draw(Adafruit_GFX& display) const
     display.setTextSize(1);
     if (view_ == View::Inbox) {
         display.setCursor(12, 48);
-        if (line_ == Line::Ready) display.printf("Inbox (%u%s)", count_, limited_ ? "+" : "");
+        if (line_ == Line::Ready) display.printf("Inbox (%u%s)", inbox_.size(), inbox_.limited() ? "+" : "");
         else display.print(lineLabel());
         const unsigned first = selected_ / Visible * Visible;
-        for (unsigned i = 0; i < Visible && first + i < count_; ++i) {
+        for (unsigned i = 0; i < Visible && first + i < inbox_.size(); ++i) {
             const auto row = smsRow(i);
-            const auto& sms = inbox_[first + i].message;
+            const auto& entry = inbox_.at(first + i);
+            const auto& sms = part(entry.records.front()).message;
             display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
             if (selected_ == first + i) display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
             printPreview(display, 21, row.y + 7, contactLabel(sms.sender), 33);
-            printPreview(display, 21, row.y + 21, sms.text, 33);
+            if (entry.receivedParts < sms.totalParts) {
+                char partial[35];
+                snprintf(partial, sizeof(partial), "Incomplete SMS (%u/%u parts)", entry.receivedParts, sms.totalParts);
+                printAt(display, 21, row.y + 21, partial);
+            } else {
+                printPreview(display, 21, row.y + 21, sms.text, 33);
+            }
         }
-        if (!count_ && line_ == Line::Ready) printAt(display, 12, 72, "No received messages.");
+        if (!inbox_.size() && line_ == Line::Ready) printAt(display, 12, 72, "No received messages.");
         if (first) Ui::button(display, Previous, "Q Prev");
-        if (first + Visible < count_) Ui::button(display, Next, "P Next");
+        if (first + Visible < inbox_.size()) Ui::button(display, Next, "P Next");
         Ui::button(display, Left, "R Refresh");
         if (line_ == Line::Ready || line_ == Line::Locked) {
             Ui::button(display, Right, line_ == Line::Ready ? "N New" : "Unlock SIM");
         }
         if (line_ == Line::Ready) Ui::button(display, Delete, "D Delete all");
     } else if (view_ == View::Read) {
-        const auto& sms = inbox_[selected_].message;
-        printPreview(display, 12, 47, contactLabel(sms.sender), 35);
+        const auto& entry = inbox_.at(selected_);
+        const auto& sms = part(entry.records.front()).message;
+        const bool multiplePages = pages_.count() > 1;
+        printPreview(display, 12, 47, contactLabel(sms.sender), multiplePages ? 25 : 35);
+        if (multiplePages) {
+            display.setCursor(174, 47);
+            display.printf("%u/%u", pages_.page() + 1, pages_.count());
+        }
         display.setCursor(12, 62);
         display.print(sms.timestamp);
-        if (sms.totalParts > 1) display.printf("  Part %u/%u", sms.part, sms.totalParts);
+        if (entry.receivedParts < sms.totalParts) display.printf("  %u/%u parts", entry.receivedParts, sms.totalParts);
         Reader::Pages::Lines lines;
         const unsigned count = pages_.read(lines);
         for (unsigned i = 0; i < count; ++i) printAt(display, 12, 81 + static_cast<int>(i) * 9, lines[i]);
@@ -317,9 +335,17 @@ void SmsMenu::draw(Adafruit_GFX& display) const
         const bool all = view_ == View::ConfirmDeleteAll;
         printAt(display, 12, 49, all ? "Delete all stored SMS?" : "Delete this SMS?");
         if (all) printAt(display, 12, 67, "Includes all SMS on modem and SIM.");
-        else printPreview(display, 12, 67, inbox_[selected_].message.text, 35);
-        Ui::button(display, Left, "Cancel");
-        Ui::button(display, Right, all ? "Delete all" : "Delete");
+        else {
+            printPreview(display, 12, 67, readText_.c_str(), 35);
+            const auto& entry = inbox_.at(selected_);
+            if (entry.records.size() > 1 || part(entry.records.front()).message.totalParts > 1) {
+                printAt(display, 12, 86, "Includes all received parts.");
+            }
+        }
+        if (!sending_) {
+            Ui::button(display, Left, "Cancel");
+            Ui::button(display, Right, all ? "Delete all" : "Delete");
+        }
     } else {
         printAt(display, 12, 47, viewLabel());
         printAt(display, 12, 64, recipient_[0] ? recipient_ : "Enter the recipient number");
@@ -348,7 +374,13 @@ void SmsMenu::draw(Adafruit_GFX& display) const
 void SmsMenu::printStatus() const
 {
     Serial.printf("SMS | %s | %s | Inbox: %u | Recipient: %s | Characters: %d\n", viewLabel(), lineLabel(),
-                  count_, recipient_[0] ? "set" : "empty", Sms::characterCount(text_));
+                  inbox_.size(), recipient_[0] ? "set" : "empty", Sms::characterCount(text_));
+    if (view_ == View::Read) {
+        const auto& entry = inbox_.at(selected_);
+        Serial.printf("SMS reader | Page: %u/%u | Parts: %u/%u\n", pages_.count() ? pages_.page() + 1 : 0,
+                      pages_.count(), entry.receivedParts,
+                      std::max<unsigned>(1, part(entry.records.front()).message.totalParts));
+    }
 }
 
 bool SmsMenu::takeRedraw()

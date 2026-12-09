@@ -132,11 +132,11 @@ Incoming calls appear over the current screen while the modem is active, includi
 
 ## SMS
 
-Open **SMS** from Home or press the physical **J** key. Unlock the SIM when prompted. The inbox displays up to 24 recent messages stored by the modem or SIM. It updates while open. Use **Refresh** to read the storage again, then tap a message or select it with **W/S** and **Enter**. Refreshing the inbox marks stored messages as read. Received GSM and UCS-2 messages are supported. Long messages can appear as separate numbered parts.
+Open **SMS** from Home or press the physical **J** key. Unlock the SIM when prompted. The inbox displays up to 24 recent messages stored by the modem or SIM. It updates while open. Use **Refresh** to read the storage again, then tap a message or select it with **W/S** and **Enter**. Refreshing the inbox marks stored messages as read. The reader combines received GSM and UCS-2 SMS parts into one entry, shows gaps when a part is missing, and offers **Prev/Next** or **Q/P** to page through the text when it spans more than one screen.
 
 Choose **New** or press **N**. Type the recipient's number or use **Sym** to choose a recipient from Contacts. **Reply** fills the sender's number when it is dialable. Type the message on the physical keyboard. **Alt** switches to symbols, **Sym** adds a Czech accent, and **Shift + Enter** inserts a line break. A single outgoing UCS-2 message supports up to 70 characters. **Review** opens a confirmation screen before **Send** submits the message to the modem. USB status shows counts and send results without printing message bodies or phone numbers.
 
-Tap **Delete** or press **D** while reading an SMS, then confirm to delete that stored message or numbered part. In the inbox, tap **Delete all** or press **D**, then confirm to remove every stored SMS from both the modem and SIM.
+Tap **Delete** or press **D** while reading an SMS, then confirm to delete the message and all its received parts. In the inbox, tap **Delete all** or press **D**, then confirm to remove every stored SMS from both the modem and SIM.
 
 ## Calculator
 

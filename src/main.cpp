@@ -102,7 +102,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.35.01";
+constexpr char FirmwareVersion[] = "v00.35.02";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
 constexpr Ui::Rect RefreshButton{12, 246, 68, 34};
@@ -176,9 +176,11 @@ char smsSubmitPdu[Sms::PduHexBytes]{};
 bool smsRefreshPending = false;
 bool smsInboxDirty = false;
 uint16_t smsInboxIndex = 0;
-SmsMenu::Store smsInboxStore = SmsMenu::Store::Modem;
+Sms::Store smsInboxStore = Sms::Store::Modem;
 const Sms::Message* smsDeleteExpected = nullptr;
 bool smsDeleteMatches = false;
+const Sms::Inbox::Entry* smsDeleteEntry = nullptr;
+unsigned smsDeleteNext = 0;
 uint32_t lastSmsRefresh = 0;
 Gps::Reading displayedGps{Gps::State::Starting, 0, 0, 0};
 uint32_t lastGpsRefresh = 0;
@@ -214,6 +216,7 @@ struct AtReply {
     String value;
     String error;
 };
+AtReply smsDeletePreviousStore;
 
 enum class AtResponse { Normal, Shutdown, Private, PrivateList };
 
@@ -1779,7 +1782,7 @@ void showScreen(Screen next, InputSource source)
         phoneMenu.setNotice("End or decline the call first.");
         return;
     }
-    if (screen == Screen::Sms && smsTx != SmsTx::Idle) return;
+    if (screen == Screen::Sms && (smsTx != SmsTx::Idle || smsDeleteEntry)) return;
     if (isAudioScreen(screen)) {
         audio.close();
     } else if (screen == Screen::Files) {
@@ -2137,21 +2140,21 @@ void readSmsInboxLine(const String& line)
     }
 }
 
-bool selectSmsStore(SmsMenu::Store store)
+bool selectSmsStore(Sms::Store store)
 {
-    return queryModem(store == SmsMenu::Store::Modem ? "AT+CPMS=\"ME\"" : "AT+CPMS=\"SM\"",
+    return queryModem(store == Sms::Store::Modem ? "AT+CPMS=\"ME\"" : "AT+CPMS=\"SM\"",
                       3000, nullptr, AtResponse::Private).ok;
 }
 
 void restoreSmsStore(const AtReply& previous)
 {
     if (!previous.ok) return;
-    if (previous.value.startsWith("\"ME\"")) selectSmsStore(SmsMenu::Store::Modem);
-    else if (previous.value.startsWith("\"SM\"")) selectSmsStore(SmsMenu::Store::Sim);
+    if (previous.value.startsWith("\"ME\"")) selectSmsStore(Sms::Store::Modem);
+    else if (previous.value.startsWith("\"SM\"")) selectSmsStore(Sms::Store::Sim);
     else if (previous.value.startsWith("\"MT\"")) queryModem("AT+CPMS=\"MT\"", 3000, nullptr, AtResponse::Private);
 }
 
-bool listSmsStore(SmsMenu::Store store)
+bool listSmsStore(Sms::Store store)
 {
     smsInboxIndex = 0;
     smsInboxStore = store;
@@ -2165,8 +2168,8 @@ void refreshSmsInbox()
     smsInboxDirty = false;
     smsMenu.startInbox();
     const auto previous = queryModem("AT+CPMS?", 2000, "+CPMS:", AtResponse::Private);
-    const bool modem = listSmsStore(SmsMenu::Store::Modem);
-    const bool sim = listSmsStore(SmsMenu::Store::Sim);
+    const bool modem = listSmsStore(Sms::Store::Modem);
+    const bool sim = listSmsStore(Sms::Store::Sim);
     const bool complete = modem && sim;
     if (!previous.value.startsWith("\"SM\"") || !sim) restoreSmsStore(previous);
     smsMenu.finishInbox(complete);
@@ -2179,51 +2182,67 @@ void verifySmsDeleteTarget(const String& line)
 {
     Sms::Message current;
     if (!Sms::decodeDeliver(line.c_str(), current)) return;
-    const auto& expected = *smsDeleteExpected;
-    smsDeleteMatches = strcmp(current.sender, expected.sender) == 0 &&
-                       strcmp(current.timestamp, expected.timestamp) == 0 &&
-                       strcmp(current.text, expected.text) == 0 &&
-                       current.part == expected.part && current.totalParts == expected.totalParts;
+    smsDeleteMatches = Sms::sameDelivery(current, *smsDeleteExpected);
 }
 
-bool deleteSelectedSms()
+bool deleteSmsPart(const Sms::StoredPart& target)
 {
-    const auto* target = smsMenu.selectedMessage();
-    if (!target || !target->index || !selectSmsStore(target->store) || phoneRinging) return false;
+    if (!target.index || !selectSmsStore(target.store) || phoneRinging) return false;
     char command[24];
-    snprintf(command, sizeof(command), "AT+CMGR=%u", static_cast<unsigned>(target->index));
-    smsDeleteExpected = &target->message;
+    snprintf(command, sizeof(command), "AT+CMGR=%u", static_cast<unsigned>(target.index));
+    smsDeleteExpected = &target.message;
     smsDeleteMatches = false;
     const auto read = queryModem(command, 5000, nullptr, AtResponse::Private, nullptr, verifySmsDeleteTarget);
     smsDeleteExpected = nullptr;
     if (!read.ok || !smsDeleteMatches || phoneRinging) return false;
-    snprintf(command, sizeof(command), "AT+CMGD=%u", static_cast<unsigned>(target->index));
+    snprintf(command, sizeof(command), "AT+CMGD=%u", static_cast<unsigned>(target.index));
     return queryModem(command, 9000, nullptr, AtResponse::Private).ok;
 }
 
-bool deleteSmsStore(SmsMenu::Store store)
+bool deleteSmsStore(Sms::Store store)
 {
     return !phoneRinging && selectSmsStore(store) && !phoneRinging &&
            queryModem("AT+CMGD=,4", 9000, nullptr, AtResponse::Private).ok;
 }
 
-void deleteSms(bool all)
+void deleteAllSms()
 {
     const auto previous = queryModem("AT+CPMS?", 2000, "+CPMS:", AtResponse::Private);
-    if (all) {
-        const bool modem = deleteSmsStore(SmsMenu::Store::Modem);
-        const bool sim = deleteSmsStore(SmsMenu::Store::Sim);
-        smsMenu.deletionResult(modem && sim ? "All stored SMS deleted." :
-                               modem ? "Modem cleared. SIM unconfirmed." :
-                               sim ? "SIM cleared. Modem unconfirmed." : "SMS deletion unconfirmed.");
-        Serial.printf("SMS | Delete all | Modem: %s | SIM: %s\n", modem ? "OK" : "unconfirmed",
-                      sim ? "OK" : "unconfirmed");
-    } else {
-        const bool deleted = !phoneRinging && deleteSelectedSms();
-        smsMenu.deletionResult(deleted ? "SMS deleted." : "SMS deletion unconfirmed.");
-        Serial.printf("SMS | Delete one | %s\n", deleted ? "OK" : "unconfirmed");
-    }
+    const bool modem = deleteSmsStore(Sms::Store::Modem);
+    const bool sim = deleteSmsStore(Sms::Store::Sim);
+    smsMenu.deletionResult(modem && sim ? "All stored SMS deleted." :
+                           modem ? "Modem cleared. SIM unconfirmed." :
+                           sim ? "SIM cleared. Modem unconfirmed." : "SMS deletion unconfirmed.");
+    Serial.printf("SMS | Delete all | Modem: %s | SIM: %s\n", modem ? "OK" : "unconfirmed",
+                  sim ? "OK" : "unconfirmed");
     restoreSmsStore(previous);
+    smsInboxDirty = true;
+}
+
+void startSmsDeletion()
+{
+    smsDeleteEntry = smsMenu.selectedMessage();
+    if (!smsDeleteEntry) return;
+    smsDeleteNext = 0;
+    smsDeletePreviousStore = queryModem("AT+CPMS?", 2000, "+CPMS:", AtResponse::Private);
+    smsMenu.deleting();
+}
+
+void updateSmsDeletion()
+{
+    drainModemInput();
+    const auto& records = smsDeleteEntry->records;
+    if (!phoneRinging && !phoneMenu.busy() && deleteSmsPart(smsMenu.part(records[smsDeleteNext]))) {
+        ++smsDeleteNext;
+        if (smsDeleteNext < records.size()) return;
+    }
+    const bool complete = smsDeleteNext == records.size();
+    smsMenu.deletionResult(complete ? "SMS deleted." : smsDeleteNext ? "Some SMS parts may remain." :
+                           "SMS deletion unconfirmed.");
+    Serial.printf("SMS | Delete one | Records confirmed: %u/%u\n", smsDeleteNext,
+                  static_cast<unsigned>(records.size()));
+    restoreSmsStore(smsDeletePreviousStore);
+    smsDeleteEntry = nullptr;
     smsInboxDirty = true;
 }
 
@@ -2300,10 +2319,15 @@ void updateSmsSend()
 
 void updateSms()
 {
+    if (smsDeleteEntry) {
+        updateSmsDeletion();
+        return;
+    }
     if (smsTx != SmsTx::Idle) {
         updateSmsSend();
         return;
     }
+    if (phoneRinging || phoneMenu.busy()) return;
     if (smsRefreshPending) refreshSms();
     if (!smsMenu.ready()) return;
     drainModemInput();
@@ -2321,8 +2345,9 @@ void handleSmsAction(SmsMenu::Action action, InputSource source)
     case SmsMenu::Action::Refresh: smsRefreshPending = true; return;
     case SmsMenu::Action::DeleteOne:
     case SmsMenu::Action::DeleteAll:
-        if (source != InputSource::Usb && smsMenu.ready() && smsTx == SmsTx::Idle && !phoneMenu.busy()) {
-            deleteSms(action == SmsMenu::Action::DeleteAll);
+        if (source != InputSource::Usb && smsMenu.ready() && smsTx == SmsTx::Idle && !smsDeleteEntry && !phoneMenu.busy()) {
+            if (action == SmsMenu::Action::DeleteAll) deleteAllSms();
+            else startSmsDeletion();
         }
         return;
     case SmsMenu::Action::Send: break;

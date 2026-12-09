@@ -14,12 +14,17 @@ struct Message {
     char sender[NumberBytes]{};
     char timestamp[17]{};
     char text[TextBytes]{};
+    uint32_t receivedAt = 0;
+    uint16_t reference = 0;
     uint8_t part = 0;
     uint8_t totalParts = 0;
+    uint8_t coding = 0;
+    bool wideReference = false;
 };
 
 bool normalizeNumber(const char* source, char (&number)[NumberBytes]);
 int characterCount(const char* text);
 bool encodeSubmit(const char* number, const char* text, char (&hex)[PduHexBytes], unsigned& tpduBytes);
 bool decodeDeliver(const char* hex, Message& message);
+bool sameDelivery(const Message& first, const Message& second);
 }

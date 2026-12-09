@@ -4,28 +4,24 @@
 
 #include "keypad_layout.h"
 #include "reader_pages.h"
-#include "sms_pdu.h"
+#include "sms_inbox.h"
 
 class SmsMenu {
 public:
     enum class Action { None, Back, Contacts, Refresh, Unlock, Send, DeleteOne, DeleteAll };
     enum class Line { Checking, Ready, Locked, Unavailable };
-    enum class Store { Modem, Sim };
-    struct StoredMessage {
-        Sms::Message message;
-        Store store;
-        uint16_t index;
-    };
 
     void open();
     void setLine(Line line);
     void setRecipient(const char* number);
     void startInbox();
-    void addMessage(const Sms::Message& message, Store store, uint16_t index);
+    void addMessage(const Sms::Message& message, Sms::Store store, uint16_t index);
     void finishInbox(bool complete);
     void sending(bool active, const char* message, bool sent = false);
+    void deleting();
     void deletionResult(const char* status);
-    const StoredMessage* selectedMessage() const;
+    const Sms::Inbox::Entry* selectedMessage() const;
+    const Sms::StoredPart& part(unsigned record) const { return inbox_.part(record); }
     bool showingInbox() const;
     bool editing() const;
     bool ready() const { return line_ == Line::Ready; }
@@ -39,7 +35,6 @@ public:
 
 private:
     enum class View { Inbox, Read, Recipient, Compose, Review, ConfirmDelete, ConfirmDeleteAll };
-    static constexpr unsigned InboxLimit = 24;
     static constexpr unsigned Visible = 4;
     void select(int delta);
     void openMessage();
@@ -53,11 +48,10 @@ private:
     bool symbols_ = false;
     bool redraw_ = false;
     bool sending_ = false;
-    bool limited_ = false;
-    unsigned count_ = 0;
     unsigned selected_ = 0;
     uint32_t inboxSignature_ = 0;
-    StoredMessage inbox_[InboxLimit]{};
+    Sms::Inbox inbox_;
+    std::string readText_;
     Reader::Pages pages_;
     char recipient_[Sms::NumberBytes]{};
     char text_[Sms::MaxComposeCharacters * 3 + 1]{};

@@ -93,16 +93,27 @@ void decodeGsm(const uint8_t* data, unsigned bytes, unsigned skip, unsigned sept
 
 unsigned decimal(uint8_t value) { return (value & 15) * 10U + (value >> 4); }
 
-void readTimestamp(const uint8_t* stamp, char (&output)[17])
+void readTimestamp(const uint8_t* stamp, Sms::Message& message)
 {
     const unsigned year = decimal(stamp[0]);
     const unsigned month = decimal(stamp[1]);
     const unsigned day = decimal(stamp[2]);
     const unsigned hour = decimal(stamp[3]);
     const unsigned minute = decimal(stamp[4]);
-    if (year < 100 && month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour < 24 && minute < 60) {
-        snprintf(output, sizeof(output), "%04u-%02u-%02u %02u:%02u", 2000U + year, month, day, hour, minute);
-    }
+    const unsigned second = decimal(stamp[5]);
+    const unsigned offset = decimal(stamp[6] & 0xf7);
+    if (year >= 100 || month < 1 || month > 12 || day < 1 || day > 31 ||
+        hour >= 24 || minute >= 60 || second >= 60 || offset > 96) return;
+    snprintf(message.timestamp, sizeof(message.timestamp), "%04u-%02u-%02u %02u:%02u",
+             2000U + year, month, day, hour, minute);
+
+    constexpr unsigned MonthStart[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    // Seconds since 2000-01-01. The timestamp's offset is signed in quarter-hours.
+    const unsigned days = year * 365 + (year + 3) / 4 + MonthStart[month - 1] +
+                          (year % 4 == 0 && month > 2) + day - 1;
+    const int64_t local = static_cast<int64_t>(days) * 86400 + hour * 3600 + minute * 60 + second;
+    const int64_t utc = local + (stamp[6] & 0x08 ? 1 : -1) * static_cast<int>(offset) * 900;
+    if (utc > 0) message.receivedAt = static_cast<uint32_t>(utc);
 }
 
 enum class Alphabet { Gsm, Ucs2, Unknown };
@@ -133,6 +144,8 @@ bool readHeader(const uint8_t* data, unsigned bytes, unsigned& header, Sms::Mess
             const uint8_t total = data[i + length - 2];
             const uint8_t part = data[i + length - 1];
             if (part && part <= total) {
+                message.wideReference = kind == 8;
+                message.reference = kind == 8 ? (data[i] << 8) | data[i + 1] : data[i];
                 message.part = part;
                 message.totalParts = total;
             }
@@ -246,8 +259,9 @@ bool decodeDeliver(const char* hex, Message& message)
         }
     }
     offset += addressBytes + 1; // Skip the protocol identifier.
-    const auto encoding = alphabet(pdu[offset++]);
-    readTimestamp(pdu + offset, message.timestamp);
+    message.coding = pdu[offset++];
+    const auto encoding = alphabet(message.coding);
+    readTimestamp(pdu + offset, message);
     offset += 7;
     const unsigned count = pdu[offset++];
     const unsigned bytes = encoding == Alphabet::Gsm ? (count * 7 + 7) / 8 : count;
@@ -269,5 +283,14 @@ bool decodeDeliver(const char* hex, Message& message)
         snprintf(message.text, sizeof(message.text), "Unsupported SMS encoding");
     }
     return true;
+}
+
+bool sameDelivery(const Message& first, const Message& second)
+{
+    return first.receivedAt == second.receivedAt && first.reference == second.reference &&
+           first.part == second.part && first.totalParts == second.totalParts &&
+           first.coding == second.coding && first.wideReference == second.wideReference &&
+           strcmp(first.sender, second.sender) == 0 && strcmp(first.timestamp, second.timestamp) == 0 &&
+           strcmp(first.text, second.text) == 0;
 }
 }
