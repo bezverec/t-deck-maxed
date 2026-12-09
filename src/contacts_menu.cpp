@@ -81,8 +81,10 @@ const char* saveError(Contacts::Result result)
 }
 }
 
-void ContactsMenu::open()
+void ContactsMenu::open(bool pickingRecipient)
 {
+    pickingRecipient_ = pickingRecipient;
+    numberRequested_ = false;
     query_[0] = '\0';
     showList();
 }
@@ -144,6 +146,10 @@ void ContactsMenu::showDetails()
 {
     if (total_) {
         index_ = results_[selected_];
+        if (pickingRecipient_) {
+            numberRequested_ = true;
+            return;
+        }
         view_ = View::Detail;
         notice_ = "";
         redraw_ = true;
@@ -254,14 +260,14 @@ bool ContactsMenu::handleKey(Keypad::Key key, bool shifted)
         if (ch == 'e' || ch == Keypad::Enter) {
             showEditor(false);
         } else if (ch == 'c') {
-            dialRequested_ = true;
+            numberRequested_ = true;
         } else if (ch == 'd') {
             view_ = View::Remove;
             notice_ = "";
         } else if (ch == Keypad::Delete) {
             showList();
         }
-    } else if (ch == 'n' && Contacts::ready()) {
+    } else if (ch == 'n' && Contacts::ready() && !pickingRecipient_) {
         showEditor(true);
     } else if (ch == 'f') {
         showSearch();
@@ -286,7 +292,7 @@ void ContactsMenu::handleTap(int x, int y)
         } else if (Clear.contains(x, y)) {
             query_[0] = '\0';
             refresh();
-        } else if (New.contains(x, y) && Contacts::ready()) {
+        } else if (New.contains(x, y) && Contacts::ready() && !pickingRecipient_) {
             showEditor(true);
         } else if (Previous.contains(x, y) || Next.contains(x, y)) {
             browse(Previous.contains(x, y) ? -1 : 1);
@@ -315,7 +321,7 @@ void ContactsMenu::handleTap(int x, int y)
         } else if (Right.contains(x, y)) {
             showEditor(false);
         } else if (DialContact.contains(x, y)) {
-            dialRequested_ = true;
+            numberRequested_ = true;
         } else if (DeleteContact.contains(x, y)) {
             view_ = View::Remove;
             notice_ = "";
@@ -368,7 +374,8 @@ void ContactsMenu::drawList(Adafruit_GFX& display) const
         display.printf("%d / %u", total_, static_cast<unsigned>(Contacts::count()));
     }
     if (Contacts::ready()) {
-        Ui::button(display, New, "N  New contact");
+        if (pickingRecipient_) printAt(display, 12, 290, "Enter Select");
+        else Ui::button(display, New, "N  New contact");
     }
     Ui::button(display, Find, "F  Search");
 }
@@ -423,11 +430,11 @@ bool ContactsMenu::takeRedraw()
     return pending;
 }
 
-const Contacts::Entry* ContactsMenu::takeDial()
+const Contacts::Entry* ContactsMenu::takeSelectedNumber()
 {
-    const bool requested = dialRequested_;
-    dialRequested_ = false;
-    return requested && view_ == View::Detail ? &Contacts::at(index_) : nullptr;
+    const bool requested = numberRequested_;
+    numberRequested_ = false;
+    return requested ? &Contacts::at(index_) : nullptr;
 }
 
 void ContactsMenu::printStatus() const

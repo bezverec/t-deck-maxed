@@ -35,6 +35,7 @@
 #include "phone_menu.h"
 #include "power_status.h"
 #include "sim_pin_menu.h"
+#include "sms_menu.h"
 #include "touch_buttons.h"
 #include "ui_layout.h"
 #include "weather.h"
@@ -70,9 +71,10 @@ WebReader webReader;
 NetworkDiagnostics networkDiagnostics;
 SimPinMenu simPinMenu;
 PhoneMenu phoneMenu;
+SmsMenu smsMenu;
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
                     Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
-                    ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, PowerOff, Locked };
+                    ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, Sms, PowerOff, Locked };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 enum class PowerOffChoice { Cancel, Confirm, Shutdown };
 Screen screen = Screen::Home;
@@ -96,7 +98,7 @@ constexpr int HomeValueTextSize = 3;
 constexpr int LockClockTop = 48;
 constexpr int LockClockHeight = 80;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.32.01";
+constexpr char FirmwareVersion[] = "v00.33.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
 constexpr Ui::Rect RefreshButton{12, 246, 68, 34};
@@ -152,6 +154,16 @@ bool phoneVoiceEnded = false;
 char phoneRingNumber[Contacts::PhoneBytes]{};
 String modemRxLine;
 bool modemRxOverflow = false;
+enum class SmsTx { Idle, Prompt, Result, Cancelling };
+SmsTx smsTx = SmsTx::Idle;
+uint32_t smsTxStarted = 0;
+bool smsSubmitAck = false;
+bool smsSubmitOk = false;
+char smsSubmitPdu[Sms::PduHexBytes]{};
+bool smsRefreshPending = false;
+bool smsInboxDirty = false;
+bool smsInboxPduExpected = false;
+uint32_t lastSmsRefresh = 0;
 Gps::Reading displayedGps{Gps::State::Starting, 0, 0, 0};
 uint32_t lastGpsRefresh = 0;
 DeviceClock::Reading displayedClock{};
@@ -191,6 +203,7 @@ enum class AtResponse { Normal, Shutdown, Private, PrivateList };
 
 void notePhoneModemLine(const String& line)
 {
+    if (line.startsWith("+CMTI:")) smsInboxDirty = true;
     if (screen != Screen::Phone) return;
     if (line == "NO CARRIER" || line.startsWith("VOICE CALL: END")) {
         phoneRinging = false;
@@ -223,7 +236,7 @@ void notePhoneModemLine(const String& line)
 bool consumeModemByte(int byte, String& line)
 {
     if (byte != '\r' && byte != '\n') {
-        if (modemRxLine.length() < 96) modemRxLine += static_cast<char>(byte);
+        if (modemRxLine.length() < Sms::PduHexBytes + 8) modemRxLine += static_cast<char>(byte);
         else modemRxOverflow = true;
         return false;
     }
@@ -248,7 +261,8 @@ void drainModemInput()
 }
 
 AtReply queryModem(const char* command, uint32_t timeoutMs, const char* prefix = nullptr,
-                   AtResponse responseMode = AtResponse::Normal, const char* pin = nullptr)
+                   AtResponse responseMode = AtResponse::Normal, const char* pin = nullptr,
+                   void (*readLine)(const String&) = nullptr)
 {
     AtReply reply;
     String line;
@@ -276,10 +290,11 @@ AtReply queryModem(const char* command, uint32_t timeoutMs, const char* prefix =
                 break;
             }
             if (line == "ERROR" || line.startsWith("+CME ERROR:") || line == "NO CARRIER" ||
-                line == "NO ANSWER" || line == "BUSY" || line == "NO DIALTONE") {
+                line.startsWith("+CMS ERROR:") || line == "NO ANSWER" || line == "BUSY" || line == "NO DIALTONE") {
                 reply.error = line;
                 break;
             }
+            if (readLine) readLine(line);
             if (prefix && line.startsWith(prefix)) {
                 String value = line.substring(strlen(prefix));
                 value.trim();
@@ -685,6 +700,7 @@ const char* screenName(Screen page)
     case Screen::SimPin: return "Unlock SIM";
     case Screen::Cellular: return "Cellular";
     case Screen::Phone: return "Phone";
+    case Screen::Sms: return "SMS";
     case Screen::Settings: return "Settings";
     case Screen::Ntp: return "NTP servers";
     case Screen::ManualClock: return "Set date/time";
@@ -713,6 +729,7 @@ Screen appScreen(Home::App app)
     case Home::App::Settings: return Screen::Settings;
     case Home::App::Diagnostics: return Screen::Diagnostics;
     case Home::App::Phone: return Screen::Phone;
+    case Home::App::Sms: return Screen::Sms;
     case Home::App::Radio: return Screen::Radio;
     case Home::App::Recorder: return Screen::Recorder;
     case Home::App::Files: return Screen::Files;
@@ -901,6 +918,13 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawRoundRect(x - 9, y - 15, 19, 30, 3, GxEPD_BLACK);
         display.drawFastHLine(x - 5, y + 8, 11, GxEPD_BLACK);
         display.fillCircle(x, y + 11, 1, GxEPD_BLACK);
+        break;
+    case Screen::Sms:
+        display.drawRoundRect(x - 15, y - 11, 31, 21, 3, GxEPD_BLACK);
+        display.drawLine(x - 9, y + 9, x - 12, y + 15, GxEPD_BLACK);
+        display.drawLine(x - 12, y + 15, x - 2, y + 9, GxEPD_BLACK);
+        display.drawFastHLine(x - 8, y - 3, 17, GxEPD_BLACK);
+        display.drawFastHLine(x - 8, y + 3, 11, GxEPD_BLACK);
         break;
     case Screen::Radio:
         display.fillRect(x - 13, y - 5, 6, 11, GxEPD_BLACK);
@@ -1225,6 +1249,7 @@ void renderIfNeeded()
             case Screen::SimPin: simPinMenu.draw(display); break;
             case Screen::Cellular: drawCellular(); break;
             case Screen::Phone: phoneMenu.draw(display); break;
+            case Screen::Sms: smsMenu.draw(display); break;
             case Screen::Settings: settings.draw(display); break;
             case Screen::Ntp: ntpMenu.draw(display); break;
             case Screen::ManualClock: manualClockMenu.draw(display); break;
@@ -1580,6 +1605,7 @@ void showScreen(Screen next, InputSource source)
         phoneMenu.setNotice("End or decline the call first.");
         return;
     }
+    if (screen == Screen::Sms && smsTx != SmsTx::Idle) return;
     if (isAudioScreen(screen)) {
         audio.close();
     } else if (screen == Screen::Files) {
@@ -1603,6 +1629,7 @@ void showScreen(Screen next, InputSource source)
     if (screen == Screen::SimPin) simPinMenu.clear();
     if (screen == Screen::Cellular) cellularRefreshPending = false;
     if (screen == Screen::Phone) phoneRefreshPending = false;
+    if (screen == Screen::Sms) smsRefreshPending = false;
     if (next == Screen::Settings) {
         settings.open(screen == Screen::Ntp || screen == Screen::WeatherPlace ||
                       screen == Screen::AudioSettings || screen == Screen::MeshSettings ||
@@ -1634,12 +1661,15 @@ void showScreen(Screen next, InputSource source)
         phoneRinging = phoneVoiceStarted = phoneVoiceEnded = false;
         phoneRingNumber[0] = '\0';
         phoneRefreshPending = true;
+    } else if (next == Screen::Sms) {
+        if (screen != Screen::SimPin && screen != Screen::Contacts) smsMenu.open();
+        if (screen != Screen::Contacts) smsRefreshPending = true;
     } else if (next == Screen::PowerOff) {
         powerOffChoice = PowerOffChoice::Cancel;
     } else if (isMeshScreen(next)) {
         meshMenu.open(next == Screen::MeshSettings);
     } else if (next == Screen::Contacts) {
-        if (screen != Screen::Phone) contactsMenu.open();
+        if (screen != Screen::Phone) contactsMenu.open(screen == Screen::Sms);
     } else if (next == Screen::Diagnostics) {
         displayedGps = Gps::reading();
         lastGpsRefresh = millis();
@@ -1885,6 +1915,168 @@ void handlePhoneAction(PhoneMenu::Action action, InputSource source)
     }
 }
 
+void readSmsInboxLine(const String& line)
+{
+    if (line.startsWith("+CMGL:")) {
+        int index;
+        int status;
+        smsInboxPduExpected = sscanf(line.c_str() + 6, "%d , %d", &index, &status) == 2 &&
+                              index >= 0 && (status == 0 || status == 1);
+    } else if (smsInboxPduExpected && isxdigit(static_cast<unsigned char>(line[0]))) {
+        smsInboxPduExpected = false;
+        Sms::Message message;
+        if (Sms::decodeDeliver(line.c_str(), message)) smsMenu.addMessage(message);
+    }
+}
+
+bool listSmsStore(const char* selectStore)
+{
+    smsInboxPduExpected = false;
+    return queryModem(selectStore, 3000, nullptr, AtResponse::Private).ok &&
+           queryModem("AT+CMGL=4", 15000, nullptr, AtResponse::Private, nullptr, readSmsInboxLine).ok;
+}
+
+void refreshSmsInbox()
+{
+    smsRefreshPending = false;
+    smsInboxDirty = false;
+    smsMenu.startInbox();
+    const auto previous = queryModem("AT+CPMS?", 2000, "+CPMS:", AtResponse::Private);
+    const bool modem = listSmsStore("AT+CPMS=\"ME\"");
+    const bool sim = listSmsStore("AT+CPMS=\"SM\"");
+    const bool complete = modem && sim;
+    if (previous.ok) {
+        if (previous.value.startsWith("\"ME\"")) queryModem("AT+CPMS=\"ME\"", 3000, nullptr, AtResponse::Private);
+        else if (previous.value.startsWith("\"MT\"")) queryModem("AT+CPMS=\"MT\"", 3000, nullptr, AtResponse::Private);
+    }
+    smsMenu.finishInbox(complete);
+    lastSmsRefresh = millis();
+    if (!complete) Serial.println("SMS | Inbox read incomplete");
+    smsMenu.printStatus();
+}
+
+void refreshSms()
+{
+    smsRefreshPending = false;
+    if (!smsMenu.ready()) {
+        Status status;
+        const bool responding = checkModem(status);
+        diagnostics = status;
+        if (status.sim == "READY") {
+            modemKeptForLte = true;
+            const bool pdu = queryModem("AT+CMGF=0", 2000).ok;
+            if (pdu) {
+                queryModem("AT+CNMI=2,1,0,0,0", 2000);
+                smsMenu.setLine(SmsMenu::Line::Ready);
+            } else {
+                smsMenu.setLine(SmsMenu::Line::Unavailable);
+            }
+        } else {
+            if (responding && !modemKeptForLte) shutdownModem();
+            smsMenu.setLine(status.sim == "SIM PIN" ? SmsMenu::Line::Locked : SmsMenu::Line::Unavailable);
+        }
+    }
+    if (smsMenu.ready()) refreshSmsInbox();
+    else smsMenu.printStatus();
+}
+
+void finishSmsSend(const char* notice, bool submitted = false)
+{
+    smsTx = SmsTx::Idle;
+    memset(smsSubmitPdu, 0, sizeof(smsSubmitPdu));
+    smsMenu.sending(false, notice, submitted);
+    Serial.println(submitted ? "SMS | Modem accepted message" : "SMS | Send unconfirmed or failed");
+    if (submitted) smsInboxDirty = true;
+}
+
+void updateSmsSend()
+{
+    String line;
+    for (unsigned i = 0; i < 384 && smsTx != SmsTx::Idle; ++i) {
+        const int byte = Serial1.read();
+        if (byte < 0) break;
+        if (smsTx == SmsTx::Prompt && byte == '>' && (modemRxLine.isEmpty() || modemRxLine == " ")) {
+            modemRxLine = "";
+            Serial1.print(smsSubmitPdu);
+            Serial1.write(static_cast<uint8_t>(0x1a));
+            smsTx = SmsTx::Result;
+            smsTxStarted = millis();
+            continue;
+        }
+        if (!consumeModemByte(byte, line)) continue;
+        if (line == "ERROR" || line.startsWith("+CMS ERROR:") || line.startsWith("+CME ERROR:")) {
+            finishSmsSend("SMS send failed. Draft kept.");
+        } else if (smsTx == SmsTx::Cancelling && line == "OK") {
+            finishSmsSend("No SMS prompt. Draft kept.");
+        } else if (smsTx == SmsTx::Result) {
+            smsSubmitAck |= line.startsWith("+CMGS:");
+            smsSubmitOk |= line == "OK";
+            if (smsSubmitAck && smsSubmitOk) finishSmsSend("Message submitted.", true);
+        }
+    }
+    const uint32_t elapsed = millis() - smsTxStarted;
+    if (smsTx == SmsTx::Prompt && elapsed >= 8000) {
+        Serial1.write(static_cast<uint8_t>(27));
+        smsTx = SmsTx::Cancelling;
+        smsTxStarted = millis();
+    } else if (smsTx == SmsTx::Cancelling && elapsed >= 3000) {
+        finishSmsSend("No SMS prompt. Draft kept.");
+    } else if (smsTx == SmsTx::Result && elapsed >= 90000) {
+        finishSmsSend("Submit unconfirmed. Verify first.");
+    }
+}
+
+void updateSms()
+{
+    if (smsTx != SmsTx::Idle) {
+        updateSmsSend();
+        return;
+    }
+    if (smsRefreshPending) refreshSms();
+    if (!smsMenu.ready()) return;
+    drainModemInput();
+    const uint32_t age = millis() - lastSmsRefresh;
+    if (smsMenu.showingInbox() && (age >= 20000 || (smsInboxDirty && age >= 1000))) refreshSmsInbox();
+}
+
+void handleSmsAction(SmsMenu::Action action, InputSource source)
+{
+    switch (action) {
+    case SmsMenu::Action::None: return;
+    case SmsMenu::Action::Back: showScreen(Screen::Home, source); return;
+    case SmsMenu::Action::Contacts: showScreen(Screen::Contacts, source); return;
+    case SmsMenu::Action::Unlock: showScreen(Screen::SimPin, source); return;
+    case SmsMenu::Action::Refresh: smsRefreshPending = true; return;
+    case SmsMenu::Action::Send: break;
+    }
+    if (source == InputSource::Usb || !smsMenu.ready() || smsTx != SmsTx::Idle) return;
+    unsigned length;
+    if (!Sms::encodeSubmit(smsMenu.recipient(), smsMenu.text(), smsSubmitPdu, length) ||
+        !queryModem("AT+CMGF=0", 2000).ok) {
+        finishSmsSend("Cannot prepare SMS. Draft kept.");
+        return;
+    }
+    drainModemInput();
+    Serial1.printf("AT+CMGS=%u\r", length);
+    smsTx = SmsTx::Prompt;
+    smsTxStarted = millis();
+    smsSubmitAck = smsSubmitOk = false;
+    smsMenu.sending(true, "Sending SMS...");
+}
+
+void handleContactSelection(InputSource source)
+{
+    const auto* contact = contactsMenu.takeSelectedNumber();
+    if (!contact) return;
+    if (contactsMenu.pickingRecipient()) {
+        smsMenu.setRecipient(contact->phone);
+        showScreen(Screen::Sms, source);
+    } else {
+        phoneMenu.open(contact->phone);
+        showScreen(Screen::Phone, source);
+    }
+}
+
 bool editingText()
 {
     return (screen == Screen::Wifi && wifi.page() == WifiMenu::Page::Password) ||
@@ -1894,7 +2086,7 @@ bool editingText()
            (screen == Screen::Web && webReader.editing()) ||
            (screen == Screen::NetworkDiagnostics && networkDiagnostics.editing()) ||
            (isMeshScreen(screen) && meshMenu.editing()) ||
-           (screen == Screen::Contacts && contactsMenu.editing());
+           (screen == Screen::Contacts && contactsMenu.editing()) || (screen == Screen::Sms && smsMenu.editing());
 }
 
 Screen settingsSubpage()
@@ -2024,6 +2216,10 @@ void handleKey(Keypad::Key key, InputSource source)
         handlePhoneAction(phoneMenu.handleKey(key), source);
         return;
     }
+    if (screen == Screen::Sms) {
+        handleSmsAction(smsMenu.handleKey(key, heldShiftKeys != 0), source);
+        return;
+    }
     if (isAudioScreen(screen)) {
         if (audio.handleKey(ch)) {
             showScreen(audioBackScreen(), source);
@@ -2044,10 +2240,9 @@ void handleKey(Keypad::Key key, InputSource source)
     }
     if (screen == Screen::Contacts) {
         if (contactsMenu.handleKey(key, heldShiftKeys != 0)) {
-            showScreen(Screen::Home, source);
-        } else if (const auto* contact = contactsMenu.takeDial()) {
-            phoneMenu.open(contact->phone);
-            showScreen(Screen::Phone, source);
+            showScreen(contactsMenu.pickingRecipient() ? Screen::Sms : Screen::Home, source);
+        } else {
+            handleContactSelection(source);
         }
         return;
     }
@@ -2090,6 +2285,8 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::Contacts, source);
         } else if (ch == 'y') {
             showScreen(Screen::Phone, source);
+        } else if (ch == 'j') {
+            showScreen(Screen::Sms, source);
         } else if (ch == 'l' && keypadReady) {
             showScreen(Screen::Locked, source);
         }
@@ -2147,7 +2344,7 @@ void handleBezelBack()
         } else {
             showScreen(Screen::Home, source);
         }
-    } else if (screen == Screen::Phone && !phoneMenu.busy()) {
+    } else if ((screen == Screen::Phone && !phoneMenu.busy()) || screen == Screen::Sms) {
         handleKey({27, 0, 0}, source);
     } else if (screen == Screen::Calculator) {
         showScreen(Screen::Home, source);
@@ -2266,10 +2463,7 @@ void handleTouch()
         break;
     case Screen::Contacts:
         contactsMenu.handleTap(touch.x, touch.y);
-        if (const auto* contact = contactsMenu.takeDial()) {
-            phoneMenu.open(contact->phone);
-            showScreen(Screen::Phone, InputSource::Touch);
-        }
+        handleContactSelection(InputSource::Touch);
         break;
     case Screen::About: break;
     case Screen::Diagnostics:
@@ -2297,6 +2491,9 @@ void handleTouch()
         break;
     case Screen::Phone:
         handlePhoneAction(phoneMenu.handleTap(touch.x, touch.y), InputSource::Touch);
+        break;
+    case Screen::Sms:
+        handleSmsAction(smsMenu.handleTap(touch.x, touch.y), InputSource::Touch);
         break;
     case Screen::Locked: break;
     }
@@ -2356,6 +2553,12 @@ void pollInputs()
         } else if (screen == Screen::Phone) {
             if (ch == '?') phoneMenu.printStatus();
             else handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
+        } else if (screen == Screen::Sms) {
+            if (ch == '?' && !smsMenu.editing()) smsMenu.printStatus();
+            else {
+                const char key = ch == 127 ? Keypad::Delete : static_cast<char>(smsMenu.editing() ? raw : ch);
+                handleKey({key, key, key}, InputSource::Usb);
+            }
         } else if (screen == Screen::Cellular || (screen == Screen::Diagnostics && ch == 'l')) {
             handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
         } else if (screen == Screen::Diagnostics && ch == 'm') {
@@ -2534,6 +2737,7 @@ void loop()
     if (cellularRefreshPending) refreshCellular();
     if (phoneRefreshPending) refreshPhone();
     if (screen == Screen::Phone) updatePhone();
+    if (screen == Screen::Sms) updateSms();
     weatherMenu.update();
     webReader.update();
     networkDiagnostics.update();
@@ -2581,6 +2785,9 @@ void loop()
         redraw = true;
     }
     if (phoneMenu.takeRedraw() && screen == Screen::Phone) {
+        redraw = true;
+    }
+    if (smsMenu.takeRedraw() && screen == Screen::Sms) {
         redraw = true;
     }
     const uint32_t meshRevision = MeshRadio::revision();

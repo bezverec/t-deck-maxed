@@ -1,0 +1,57 @@
+#pragma once
+
+#include <Adafruit_GFX.h>
+
+#include "keypad_layout.h"
+#include "reader_pages.h"
+#include "sms_pdu.h"
+
+class SmsMenu {
+public:
+    enum class Action { None, Back, Contacts, Refresh, Unlock, Send };
+    enum class Line { Checking, Ready, Locked, Unavailable };
+
+    void open();
+    void setLine(Line line);
+    void setRecipient(const char* number);
+    void startInbox();
+    void addMessage(const Sms::Message& message);
+    void finishInbox(bool complete);
+    void sending(bool active, const char* message, bool sent = false);
+    bool showingInbox() const;
+    bool editing() const;
+    bool ready() const { return line_ == Line::Ready; }
+    const char* recipient() const { return recipient_; }
+    const char* text() const { return text_; }
+    Action handleKey(Keypad::Key key, bool shifted);
+    Action handleTap(int x, int y);
+    void draw(Adafruit_GFX& display) const;
+    void printStatus() const;
+    bool takeRedraw();
+
+private:
+    enum class View { Inbox, Read, Recipient, Compose, Review };
+    static constexpr unsigned InboxLimit = 24;
+    static constexpr unsigned Visible = 4;
+    void select(int delta);
+    void openMessage();
+    void newDraft(const char* number = "");
+    void notice(const char* status);
+    const char* viewLabel() const;
+    const char* lineLabel() const;
+
+    View view_ = View::Inbox;
+    Line line_ = Line::Checking;
+    bool symbols_ = false;
+    bool redraw_ = false;
+    bool sending_ = false;
+    bool limited_ = false;
+    unsigned count_ = 0;
+    unsigned selected_ = 0;
+    uint32_t inboxSignature_ = 0;
+    Sms::Message inbox_[InboxLimit];
+    Reader::Pages pages_;
+    char recipient_[Sms::NumberBytes]{};
+    char text_[Sms::MaxComposeCharacters * 3 + 1]{};
+    const char* notice_ = "";
+};

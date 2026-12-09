@@ -16,7 +16,7 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, **Web**, **Power off**, and **Phone** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. In **Messages**, **Q/P** browses newer or older LoRa messages. Both keys work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
+Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, **Web**, **Power off**, **Phone**, and **SMS** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. In **Messages**, **Q/P** browses newer or older LoRa messages. Both keys work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
 
 Open **Settings → Tile order** to rearrange the Home tiles. Tap a row and use **Up/Down**, or select it with **W/S** and move it with **A/D**. Use **Prev/Next** or **Q/P** to browse the rest of the list. **Save** or **Enter** applies the order and keeps it across restarts. **Default** restores the original order in the editor. Save to apply it, or use **Cancel** or **Del** to discard changes.
 
@@ -117,6 +117,12 @@ Open **Contacts** from Home or press **V**. The device stores up to 48 contacts 
 ## Phone
 
 Open **Phone** from Home or press the physical **Y** key. **Dial** in a contact's details, or **C** on that screen, opens Phone with the number filled in. Enter or edit a number with the touch keypad or the keyboard's number symbols. Tap **Call** or press **Enter** to start a voice call. Unlock a PIN-protected SIM when prompted. Keep Phone open for incoming calls. Use **Answer** or **Enter** to take the call, and **End call**, **Decline**, or **Del** while a call is shown to hang up. The modem audio uses the shared speaker or headphone jack according to the current audio output preference. Voice availability depends on the modem and carrier.
+
+## SMS
+
+Open **SMS** from Home or press the physical **J** key. Unlock the SIM when prompted. The inbox displays up to 24 recent messages stored by the modem or SIM. It updates while open. Use **Refresh** to read the storage again, then tap a message or select it with **W/S** and **Enter**. Refreshing the inbox marks stored messages as read. Received GSM and UCS-2 messages are supported. Long messages can appear as separate numbered parts.
+
+Choose **New** or press **N**. Type the recipient's number or use **Sym** to choose a recipient from Contacts. **Reply** fills the sender's number when it is dialable. Type the message on the physical keyboard. **Alt** switches to symbols, **Sym** adds a Czech accent, and **Shift + Enter** inserts a line break. A single outgoing UCS-2 message supports up to 70 characters. **Review** opens a confirmation screen before **Send** submits the message to the modem. USB status shows counts and send results without printing message bodies or phone numbers.
 
 Use **F** to search by name or number. Name search ignores case and Czech accents. Number search ignores common formatting and recognizes Czech local numbers with or without the `+420` prefix. **Enter** keeps the filter and returns to list navigation. Use **W/S** and **Enter** to open a result, **E** to edit it, or **D** to open the delete confirmation.
 
