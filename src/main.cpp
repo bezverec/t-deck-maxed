@@ -79,7 +79,7 @@ SmsMenu smsMenu;
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
                     Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
                     ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, Sms, PowerOff, Clock, Locked, Notifications,
-                    Messages };
+                    Messages, Weather };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 enum class PowerOffChoice { Cancel, Confirm, Shutdown };
 Screen screen = Screen::Home;
@@ -106,7 +106,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.39.00";
+constexpr char FirmwareVersion[] = "v00.40.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{86, 0, 34, 35}, {120, 0, 34, 35}, {154, 0, 34, 35}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh};
@@ -862,6 +862,7 @@ const char* screenName(Screen page)
     case Screen::Ntp: return "NTP servers";
     case Screen::ManualClock: return "Set date/time";
     case Screen::WeatherPlace: return "Weather place";
+    case Screen::Weather: return "Weather";
     case Screen::AudioSettings: return "Audio settings";
     case Screen::Notifications: return "Notifications";
     case Screen::Recorder: return "Recorder";
@@ -897,6 +898,7 @@ Screen appScreen(Home::App app)
     case Home::App::Contacts: return Screen::Contacts;
     case Home::App::About: return Screen::About;
     case Home::App::Clock: return Screen::Clock;
+    case Home::App::Weather: return Screen::Weather;
     case Home::App::Web: return Screen::Web;
     case Home::App::PowerOff: return Screen::PowerOff;
     }
@@ -1215,6 +1217,9 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawFastVLine(x, y - 8, 9, GxEPD_BLACK);
         display.drawLine(x, y, x + 7, y + 3, GxEPD_BLACK);
         break;
+    case Screen::Weather:
+        drawWeatherIcon(Weather::Icon::PartlyCloudy, x - 15, y - 13);
+        break;
     case Screen::Web:
         display.drawCircle(x, y, 13, GxEPD_BLACK);
         display.drawFastHLine(x - 12, y, 25, GxEPD_BLACK);
@@ -1284,22 +1289,22 @@ void drawClock()
     drawLine(182, String("Time source: ") + DeviceClock::sourceLabel(displayedClock.source));
 }
 
-void drawLockForecast(const Weather::Snapshot& snapshot)
+void drawWeatherForecast(const Weather::Snapshot& snapshot, int top, int rowHeight)
 {
     if (!snapshot.forecast.front().date) {
-        drawCenteredText(217, 1, "No saved forecast");
+        drawCenteredText(top + 29, 1, "No saved forecast");
         return;
     }
 
-    display.drawFastHLine(22, 188, 196, GxEPD_BLACK);
+    display.drawFastHLine(22, top, 196, GxEPD_BLACK);
     display.setTextSize(1);
-    display.setCursor(22, 195);
+    display.setCursor(22, top + 7);
     display.print("Date");
-    display.setCursor(65, 195);
+    display.setCursor(65, top + 7);
     display.print("Forecast");
-    display.setCursor(158, 195);
+    display.setCursor(158, top + 7);
     display.print("Low/High C");
-    int y = 210;
+    int y = top + 22;
     for (const auto& day : snapshot.forecast) {
         display.setCursor(22, y);
         display.printf("%02u.%02u.", static_cast<unsigned>(day.date % 100),
@@ -1311,8 +1316,27 @@ void drawLockForecast(const Weather::Snapshot& snapshot)
                  lround(day.lowTenths / 10.0), lround(day.highTenths / 10.0));
         display.setCursor(218 - 6 * static_cast<int>(strlen(range)), y);
         display.print(range);
-        y += 14;
+        y += rowHeight;
     }
+}
+
+void drawWeatherSource(uint32_t utc, int y)
+{
+    const time_t downloaded = utc;
+    struct tm local{};
+    char timestamp[40];
+    if (localtime_r(&downloaded, &local) &&
+        strftime(timestamp, sizeof(timestamp), "Saved %d.%m.%Y %H:%M  Open-Meteo", &local)) {
+        drawCenteredText(y, 1, timestamp);
+    }
+}
+
+void drawWeatherPlaceName(int y)
+{
+    const char* place = Weather::snapshotPlaceName();
+    char placeLabel[34];
+    snprintf(placeLabel, sizeof(placeLabel), strlen(place) > 33 ? "%.30s..." : "%s", place);
+    drawCenteredText(y, 1, placeLabel);
 }
 
 void drawLockWeather()
@@ -1327,23 +1351,39 @@ void drawLockWeather()
         return;
     }
 
-    const char* place = Weather::snapshotPlaceName();
-    char placeLabel[34];
-    snprintf(placeLabel, sizeof(placeLabel), strlen(place) > 33 ? "%.30s..." : "%s", place);
-    drawCenteredText(141, 1, placeLabel);
+    drawWeatherPlaceName(141);
     char temperature[16];
     snprintf(temperature, sizeof(temperature), "%.1f C", weather.temperatureTenths / 10.0);
     drawCenteredText(154, 2, temperature);
     drawCenteredText(175, 1, Weather::condition(weather.code).label);
-    drawLockForecast(snapshot);
+    drawWeatherForecast(snapshot, 188, 14);
+    drawWeatherSource(weather.downloadedUtc, 254);
+}
 
-    const time_t downloaded = weather.downloadedUtc;
-    struct tm local{};
-    char timestamp[40];
-    if (localtime_r(&downloaded, &local) &&
-        strftime(timestamp, sizeof(timestamp), "Saved %d.%m.%Y %H:%M  Open-Meteo", &local)) {
-        drawCenteredText(254, 1, timestamp);
+void drawWeather()
+{
+    const auto& snapshot = Weather::snapshot();
+    const auto& weather = snapshot.current;
+    display.drawRoundRect(12, 49, 216, 99, 5, GxEPD_BLACK);
+    if (!weather.downloadedUtc) {
+        drawCenteredText(75, 2, "No saved weather");
+        drawCenteredText(109, 1, Weather::usesGps() ? "Requires Wi-Fi and a GPS fix" :
+                                                   "Connect to Wi-Fi to download");
+        return;
     }
+
+    drawWeatherPlaceName(62);
+    const auto condition = Weather::condition(weather.code);
+    char temperature[16];
+    snprintf(temperature, sizeof(temperature), "%.1f C", weather.temperatureTenths / 10.0);
+    const int left = (display.width() - 34 - 18 * static_cast<int>(strlen(temperature))) / 2;
+    drawWeatherIcon(condition.icon, left, 83);
+    display.setTextSize(3);
+    display.setCursor(left + 34, 84);
+    display.print(temperature);
+    drawCenteredText(122, 1, condition.label);
+    drawWeatherForecast(snapshot, 164, 23);
+    drawWeatherSource(weather.downloadedUtc, 264);
 }
 
 void drawHome()
@@ -1522,6 +1562,8 @@ void renderIfNeeded()
         meshMenu.markVisibleRead();
         updateStatusBar();
     }
+    // Radio polling in the e-paper BUSY callback only updates the in-memory inbox.
+    MeshRadio::flushInbox();
     const bool drawScreenHeader = wholeScreen || headerRedraw;
     if (wholeScreen) {
         display.setFullWindow();
@@ -1561,6 +1603,7 @@ void renderIfNeeded()
             case Screen::Ntp: ntpMenu.draw(display); break;
             case Screen::ManualClock: manualClockMenu.draw(display); break;
             case Screen::WeatherPlace: weatherMenu.draw(display); break;
+            case Screen::Weather: drawWeather(); break;
             case Screen::AudioSettings:
             case Screen::Recorder:
             case Screen::Radio: audio.draw(display); break;
@@ -1887,6 +1930,7 @@ void sleepWhileLocked()
     AudioCodec::stop();
     CardRecordings::unmount();
     MeshRadio::setSuspended(true);
+    MeshRadio::flushInbox(true);
     if (settings.gpsEnabled()) Gps::suspend();
     if (modemRailEnabled) {
         shutdownModem();
@@ -2784,6 +2828,8 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::Sms, source);
         } else if (ch == 't') {
             showScreen(Screen::Clock, source);
+        } else if (ch == 'o') {
+            showScreen(Screen::Weather, source);
         } else if (ch == 'l' && keypadReady) {
             showScreen(Screen::Locked, source);
         }
@@ -2813,7 +2859,7 @@ void handleKey(Keypad::Key key, InputSource source)
         }
         return;
     }
-    if (screen == Screen::About || screen == Screen::Clock) {
+    if (screen == Screen::About || screen == Screen::Clock || screen == Screen::Weather) {
         if (ch == Keypad::Delete) {
             showScreen(Screen::Home, source);
         }
@@ -2994,7 +3040,8 @@ void handleTouch()
         handleContactSelection(InputSource::Touch);
         break;
     case Screen::About:
-    case Screen::Clock: break;
+    case Screen::Clock:
+    case Screen::Weather: break;
     case Screen::Diagnostics:
         if (RefreshButton.contains(touch.x, touch.y)) {
             refreshDiagnostics();
@@ -3085,6 +3132,10 @@ void pollInputs()
         } else if (screen == Screen::Messages) {
             if (ch == '?') printMessagesStatus();
             else if (ch > 0) handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
+        } else if (screen == Screen::Weather && ch == '?') {
+            Weather::printStatus("App");
+        } else if (screen == Screen::Weather && (ch == 127 || ch == Keypad::Delete)) {
+            handleKey({Keypad::Delete, 0, 0}, InputSource::Usb);
         } else if (screen == Screen::Sms) {
             if (ch == '?' && !smsMenu.editing()) smsMenu.printStatus();
             else {
@@ -3293,7 +3344,7 @@ void loop()
     if (weatherChanged) {
         if (screen == Screen::Home) {
             readoutRedraw = true;
-        } else if (screen == Screen::Locked) {
+        } else if (screen == Screen::Locked || screen == Screen::Weather) {
             redraw = true;
         }
     }
@@ -3364,6 +3415,7 @@ void loop()
     updateClockDisplay();
     updateStatusBar();
     renderIfNeeded();
+    MeshRadio::flushInbox();
     sleepWhileLocked();
     delay(10);
 }

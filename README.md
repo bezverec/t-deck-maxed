@@ -20,7 +20,7 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, **Web**, **Power off**, **Phone**, and **Clock** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. **Q/P** work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
+Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, **Web**, **Power off**, **Phone**, **Clock**, and **Weather** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. **Q/P** work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
 
 Open **Settings → Tile order** to rearrange the Home tiles. Tap a row and use **Up/Down**, or select it with **W/S** and move it with **A/D**. Use **Prev/Next** or **Q/P** to browse the rest of the list. **Save** or **Enter** applies the order and keeps it across restarts. **Default** restores the original order in the editor. Save to apply it, or use **Cancel** or **Del** to discard changes.
 
@@ -37,6 +37,8 @@ USB serial `l` can start the lock. In **Power saver**, USB disconnects while the
 Open the **Power off** tile on Home to shut down. Tap **Power off**, or use **D** to select it and **Enter** to confirm. **Cancel** is selected when the dialog opens. The firmware stops the peripherals, unmounts microSD, and puts the ESP32-S3 into deep sleep. The battery and USB charging circuit stay connected. The e-paper keeps the **Powered off** message. Press the physical **RESET** button to boot again. Save any recordings kept in RAM before powering off. [LILYGO board schematic](https://github.com/Xinyuan-LilyGO/T-Deck-MAX/blob/master/hardware/T-Deck%20Pro%20Max%20V0.1%2025-09-11/T-Deck%20Pro%20Max%20V0.1%2025-09-11.pdf) · [ESP32-S3 sleep modes](https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32s3/api-reference/system/sleep_modes.html)
 
 ## Weather
+
+Open **Weather** from Home or press the physical **O** key. The app shows current conditions, the three-day forecast, and the download time. It shares the saved forecast with the lock screen and can open it offline. USB serial `?` reports the snapshot from inside the app.
 
 Home shows the time on the left and the last saved temperature for the selected place on the right, rounded to the nearest degree Celsius, with a small conditions icon. The date appears below the time.
 
@@ -106,7 +108,7 @@ Open **Messages** from Home or press **K**. The **SMS** and **LoRa** cards each 
 
 ## LoRa messages
 
-Open **Messages → LoRa** to read Meshtastic text received over the SX1262. Use **W/S** or **Q/P** to browse the last 12 received messages in RAM. The newest public message is also shown on the Normal lock screen if **Lock preview** is enabled. Common emoji appear as monochrome icons, and received reactions are labeled **Reaction**. In the composer, tap **Emoji** or press **Sym**, then choose an icon by touch or with **A/D** and **Enter**. Received Czech characters are shown without accents on the built-in font. [Meshtastic message format](https://github.com/meshtastic/protobufs/blob/master/meshtastic/mesh.proto)
+Open **Messages → LoRa** to read Meshtastic text received over the SX1262. Use **W/S** or **Q/P** to browse the last 12 received messages. The inbox and read status are saved in internal flash and restored after a restart. The newest public message is also shown on the Normal lock screen if **Lock preview** is enabled. Common emoji appear as monochrome icons, and received reactions are labeled **Reaction**. In the composer, tap **Emoji** or press **Sym**, then choose an icon by touch or with **A/D** and **Enter**. Received Czech characters are shown without accents on the built-in font. [Meshtastic message format](https://github.com/meshtastic/protobufs/blob/master/meshtastic/mesh.proto)
 
 The default public profile is **EU_868**, **MediumFast**, **869.525 MHz** (automatic slot or explicit slot 1), with the standard public key `AQ==`. Additional presets are **ShortFast**, **ShortSlow**, **MediumSlow**, **LongFast**, **LongMod**, and **LongSlow**. **Frequency slot** supports **Auto** and the valid numbered slots for the selected preset. Match both the preset and frequency slot to the other node. [Meshtastic radio settings](https://meshtastic.org/docs/overview/radio-settings/) · [Channel settings](https://meshtastic.org/docs/configuration/radio/channels/)
 

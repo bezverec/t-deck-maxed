@@ -61,6 +61,7 @@ unsigned messageCount();
 unsigned unreadCount();
 uint32_t receivedTextCount();
 void markRead(unsigned offset);
+void flushInbox(bool force = false);
 uint32_t revision();
 const Message* message(unsigned offset);
 void senderName(uint32_t from, char* text, size_t length);

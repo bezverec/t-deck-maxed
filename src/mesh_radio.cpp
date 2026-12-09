@@ -12,6 +12,7 @@
 
 #include "board_io.h"
 #include "board_pins.h"
+#include "mesh_inbox.h"
 
 namespace MeshRadio {
 namespace {
@@ -19,7 +20,6 @@ constexpr float BandStartMHz = 869.4f;
 constexpr uint32_t AckTimeoutMs = 30000;
 constexpr uint8_t SyncWord = 0x2b;
 constexpr uint8_t PreambleSymbols = 16;
-constexpr uint8_t InboxSize = 12;
 constexpr uint8_t SenderCount = 24;
 constexpr uint32_t DuplicateLifetimeMs = 10 * 60000UL;
 constexpr uint32_t RetryMs = 15000;
@@ -83,9 +83,7 @@ struct DirectSend {
 };
 DirectSend directSend{};
 
-Message inbox[InboxSize]{};
-uint8_t newest = InboxSize - 1;
-uint8_t messages = 0;
+Inbox inbox;
 struct Sender {
     uint32_t id;
     char name[MeshPacket::MaxName + 1];
@@ -269,8 +267,9 @@ void rememberSender(uint32_t from, const MeshPacket::Received& packet)
     const uint32_t previous = entry->id;
     entry->id = from;
     strlcpy(entry->name, name, sizeof(entry->name));
-    for (const auto& item : inbox) {
-        if (item.from == from || (previous && item.from == previous)) {
+    for (unsigned i = 0; i < inbox.size(); ++i) {
+        const uint32_t sender = inbox.message(i)->from;
+        if (sender == from || (previous && sender == previous)) {
             ++changes;
             break;
         }
@@ -297,11 +296,7 @@ Seen& rememberPacket(const MeshPacket::Header& header, uint32_t now)
 
 void rememberMessage(const MeshPacket::Header& header, const MeshPacket::Received& packet, int16_t rssi)
 {
-    newest = (newest + 1) % InboxSize;
-    if (messages < InboxSize) {
-        ++messages;
-    }
-    auto& incoming = inbox[newest];
+    Message incoming{};
     incoming.from = header.from;
     incoming.rssi = rssi;
     incoming.preset = config.preset;
@@ -311,11 +306,12 @@ void rememberMessage(const MeshPacket::Header& header, const MeshPacket::Receive
     incoming.unread = !packet.reaction;
     if (incoming.unread) ++receivedTexts;
     strlcpy(incoming.text, packet.text, sizeof(incoming.text));
+    inbox.add(incoming, header.id);
     ++changes;
     // Keep received message contents out of the serial log.
     Serial.printf("Mesh | %s received | %s | RSSI %d dBm | Inbox %u\n",
                   incoming.encrypted ? "Encrypted DM" : incoming.direct ? "Channel DM" : "Text",
-                  channelName(incoming.preset), rssi, messages);
+                  channelName(incoming.preset), rssi, inbox.size());
 }
 
 const char* cannotQueue()
@@ -563,7 +559,7 @@ void accept(uint8_t* frame, size_t length, const MeshPacket::Header& header,
         return;
     }
 
-    if (!seenBefore) {
+    if (!seenBefore && !inbox.contains(header.from, header.id)) {
         rememberMessage(header, packet, rssi);
     }
     if (header.to == MeshPacket::Broadcast && header.hops < header.startHops) seenEntry.relayOffered = true;
@@ -665,6 +661,7 @@ void begin()
         config = candidate;
     }
     loadPeers();
+    inbox.begin();
     pinMode(Board::RadioIrq, INPUT);
     scheduleAnnouncement();
     startRadio();
@@ -841,7 +838,7 @@ void printStatus()
                   config.hops, config.minSendSeconds, config.announceMinutes, config.power,
                   config.boosted ? "on" : "off", config.lockPreview ? "on" : "off");
     Serial.printf("Mesh | Frames %lu | RX errors %lu | Inbox %u | Sent %lu | Radio code %d\n",
-                  static_cast<unsigned long>(rxFrames), static_cast<unsigned long>(crcErrors), messages,
+                  static_cast<unsigned long>(rxFrames), static_cast<unsigned long>(crcErrors), inbox.size(),
                   static_cast<unsigned long>(sent), error);
     Serial.printf("Mesh profile | BW %.0f kHz | SF %u | CR 4/%u | Sync 0x%02x | Preamble %u | Antenna %s | MQTT %s\n",
                   modem.bandwidthKHz, modem.spreadingFactor, modem.codingRate, modem.syncWord,
@@ -856,14 +853,12 @@ void printStatus()
 
 unsigned messageCount()
 {
-    return messages;
+    return inbox.size();
 }
 
 unsigned unreadCount()
 {
-    unsigned count = 0;
-    for (unsigned i = 0; i < messages; ++i) count += message(i)->unread;
-    return count;
+    return inbox.unreadCount();
 }
 
 uint32_t receivedTextCount()
@@ -873,7 +868,12 @@ uint32_t receivedTextCount()
 
 void markRead(unsigned offset)
 {
-    if (offset < messages) inbox[(newest + InboxSize - offset) % InboxSize].unread = false;
+    inbox.markRead(offset);
+}
+
+void flushInbox(bool force)
+{
+    inbox.flush(force);
 }
 
 uint32_t revision()
@@ -883,7 +883,7 @@ uint32_t revision()
 
 const Message* message(unsigned offset)
 {
-    return offset < messages ? &inbox[(newest + InboxSize - offset) % InboxSize] : nullptr;
+    return inbox.message(offset);
 }
 
 void senderName(uint32_t from, char* text, size_t length)
