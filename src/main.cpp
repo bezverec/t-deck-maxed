@@ -102,7 +102,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.35.02";
+constexpr char FirmwareVersion[] = "v00.36.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
 constexpr Ui::Rect RefreshButton{12, 246, 68, 34};

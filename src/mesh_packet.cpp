@@ -1,4 +1,5 @@
 #include "mesh_packet.h"
+#include "mesh_text.h"
 
 #include <mbedtls/aes.h>
 #include <stdio.h>
@@ -113,28 +114,6 @@ bool readField(const uint8_t*& at, const uint8_t* end, Field& field)
     return true;
 }
 
-char displayChar(uint32_t code)
-{
-    if (code >= ' ' && code <= '~') {
-        return static_cast<char>(code);
-    }
-    if (code == '\n' || code == '\r' || code == '\t') {
-        return ' ';
-    }
-    constexpr uint16_t Lower[] = {0xe1,0x10d,0x10f,0xe9,0x11b,0xed,0x148,0xf3,0x159,0x161,0x165,0xfa,0x16f,0xfd,0x17e};
-    constexpr uint16_t Upper[] = {0xc1,0x10c,0x10e,0xc9,0x11a,0xcd,0x147,0xd3,0x158,0x160,0x164,0xda,0x16e,0xdd,0x17d};
-    constexpr char Letters[] = "acdeeinorstuuyz";
-    for (size_t i = 0; i < sizeof(Letters) - 1; ++i) {
-        if (code == Lower[i]) {
-            return Letters[i];
-        }
-        if (code == Upper[i]) {
-            return Letters[i] - 'a' + 'A';
-        }
-    }
-    return '?';
-}
-
 void copyForDisplay(char* output, size_t capacity, const uint8_t* input, size_t length)
 {
     size_t written = 0;
@@ -153,7 +132,7 @@ void copyForDisplay(char* output, size_t capacity, const uint8_t* input, size_t 
                 code = 0;
             }
         }
-        const char ch = displayChar(code);
+        const char ch = MeshText::ascii(code);
         if (ch != ' ' || (written && output[written - 1] != ' ')) {
             output[written++] = ch;
         }
@@ -222,7 +201,7 @@ bool readHeader(const uint8_t* frame, size_t length, Header& header)
     return header.from >= 4 && header.from != Broadcast;
 }
 
-bool decode(uint8_t* frame, size_t length, const Header& header, const char* channel,
+bool decode(const uint8_t* frame, size_t length, const Header& header, const char* channel,
             uint32_t localNode, Received& packet, const MeshCrypto::Key* directKey)
 {
     if (length <= HeaderLength || length > MaxFrame || header.from == localNode ||
@@ -239,9 +218,13 @@ bool decode(uint8_t* frame, size_t length, const Header& header, const char* cha
         }
         at = plain;
         end = plain + length - HeaderLength - MeshCrypto::Overhead;
-    } else if (header.channel != channelHash(channel) ||
-               !crypt(frame + HeaderLength, length - HeaderLength, header.from, header.id)) {
-        return false;
+    } else {
+        if (header.channel != channelHash(channel)) return false;
+        const auto bodyLength = length - HeaderLength;
+        memcpy(plain, at, bodyLength);
+        if (!crypt(plain, bodyLength, header.from, header.id)) return false;
+        at = plain;
+        end = plain + bodyLength;
     }
     const uint8_t* payload = nullptr;
     size_t payloadLength = 0;
@@ -260,14 +243,42 @@ bool decode(uint8_t* frame, size_t length, const Header& header, const char* cha
             packet.wantResponse = field.value != 0;
         } else if (field.number == 6 && field.wireType == 5) {
             packet.requestId = readLe(field.bytes);
+        } else if (field.number == 8 && field.wireType == 5) {
+            packet.reaction = readLe(field.bytes) != 0;
         }
+    }
+    if (port == static_cast<uint8_t>(Type::Routing)) {
+        if (header.to != localNode || !packet.requestId) return false;
+        packet.type = Type::Routing;
+        if (!payloadLength) return true;
+        at = payload;
+        end = payload + payloadLength;
+        while (at != end) {
+            const auto* start = at;
+            Field field;
+            if (!readField(at, end, field) || field.number == 1 || field.number == 2) return false;
+            if (field.number == 3) {
+                if (field.wireType != 0 || field.value > UINT8_MAX) return false;
+                packet.routingError = field.value;
+            } else if (field.number == 4) {
+                if (packet.hasAckProof || field.wireType != 2 || field.length != sizeof(packet.ackProof)) return false;
+                memcpy(packet.ackProof, field.bytes, field.length);
+                packet.hasAckProof = true;
+                continue;
+            }
+            memcpy(packet.routing + packet.routingLength, start, at - start);
+            packet.routingLength += at - start;
+        }
+        return true;
     }
     if (!payloadLength) {
         return false;
     }
     if (port == static_cast<uint8_t>(Type::Text)) {
         packet.type = Type::Text;
-        copyForDisplay(packet.text, sizeof(packet.text), payload, payloadLength);
+        if (payloadLength >= sizeof(packet.text) || memchr(payload, '\0', payloadLength)) return false;
+        memcpy(packet.text, payload, payloadLength);
+        return true;
     } else if (port == static_cast<uint8_t>(Type::NodeInfo)) {
         packet.type = Type::NodeInfo;
         at = payload;
@@ -307,6 +318,7 @@ size_t encodeDirect(uint8_t* frame, uint32_t from, uint32_t to, uint32_t id, uin
     uint8_t body[MaxText + 5];
     const size_t written = putData(body, Type::Text, text, length);
     putHeader(frame, from, to, id, hops, 0);
+    frame[12] |= 0x08;  // WantAck applies to addressed packets.
     return MeshCrypto::encrypt(key, from, id, extraNonce, body, written, frame + HeaderLength) ?
            HeaderLength + written + MeshCrypto::Overhead : 0;
 }
@@ -328,14 +340,35 @@ size_t encodeNodeInfo(uint8_t* frame, const char* channel, uint32_t from, uint32
 }
 
 size_t encodeAck(uint8_t* frame, const char* channel, uint32_t from, uint32_t to, uint32_t id,
-                 uint8_t hops, uint32_t requestId, const MeshCrypto::Key& key)
+                 uint8_t hops, uint32_t requestId, const MeshCrypto::Key* key)
 {
     uint8_t routing[4 + MeshCrypto::AckProofSize] = {0x18, 0};  // Routing.error_reason = NONE
-    uint8_t proof[MeshCrypto::AckProofSize];
-    if (!MeshCrypto::ackProof(key, from, to, requestId, routing, 2, proof)) {
-        return 0;
+    const uint8_t* end = routing + 2;
+    if (key) {
+        uint8_t proof[MeshCrypto::AckProofSize];
+        if (!MeshCrypto::ackProof(*key, from, to, requestId, routing, 2, proof)) return 0;
+        end = putBytes(routing + 2, 4, proof, sizeof(proof));
     }
-    const auto* end = putBytes(routing + 2, 4, proof, sizeof(proof));
     return encode(frame, channel, from, to, id, hops, Type::Routing, routing, end - routing, requestId);
+}
+
+bool verifyAck(const Received& packet, const Header& header, const MeshCrypto::Key& key)
+{
+    if (!packet.hasAckProof || packet.routingError) return false;
+    uint8_t expected[MeshCrypto::AckProofSize];
+    if (!MeshCrypto::ackProof(key, header.from, header.to, packet.requestId, packet.routing,
+                              packet.routingLength, expected)) return false;
+    uint8_t mismatch = 0;
+    for (size_t i = 0; i < sizeof(expected); ++i) mismatch |= expected[i] ^ packet.ackProof[i];
+    return mismatch == 0;
+}
+
+bool relayPublicText(uint8_t* frame, const Header& header, uint32_t localNode)
+{
+    if (header.to != Broadcast || !header.hops || header.hops != header.startHops || header.viaMqtt) return false;
+    frame[12] = (frame[12] & 0xf0) | (header.hops - 1);
+    frame[14] = 0;
+    frame[15] = localNode & 0xff;
+    return true;
 }
 }

@@ -15,8 +15,8 @@
 
 namespace MeshRadio {
 namespace {
-constexpr float FrequencyMHz = 869.525f;
-constexpr float BandwidthKHz = 250.0f;
+constexpr float BandStartMHz = 869.4f;
+constexpr uint32_t AckTimeoutMs = 30000;
 constexpr uint8_t SyncWord = 0x2b;
 constexpr uint8_t PreambleSymbols = 16;
 constexpr uint8_t InboxSize = 12;
@@ -24,12 +24,15 @@ constexpr uint8_t SenderCount = 24;
 constexpr uint32_t DuplicateLifetimeMs = 10 * 60000UL;
 constexpr uint32_t RetryMs = 15000;
 constexpr char Namespace[] = "tdeck-mesh";
-constexpr char SettingsKey[] = "settings-v2";
+constexpr char SettingsKey[] = "settings-v3";
+constexpr char OldSettingsKey[] = "settings-v2";
 constexpr char LegacySettingsKey[] = "settings-v1";
 constexpr char PrivateKeyName[] = "x25519-v1";
 constexpr char PeersKey[] = "peers-v1";
 constexpr size_t LegacyFields = offsetof(Settings, externalAntenna);
 constexpr size_t LegacySize = (LegacyFields + alignof(Settings) - 1) / alignof(Settings) * alignof(Settings);
+constexpr size_t OldFields = offsetof(Settings, publicRelay);
+constexpr size_t OldSize = (OldFields + alignof(Settings) - 1) / alignof(Settings) * alignof(Settings);
 
 Module module(Board::RadioCs, Board::RadioIrq, Board::RadioReset, Board::RadioBusy, SPI);
 SX1262 radio(&module);
@@ -55,9 +58,29 @@ uint32_t airTimeDelay = 0;
 uint32_t nextAnnouncement = 0;
 uint8_t attempts = 0;
 size_t pendingLength = 0;
-bool ackTx = false;
+enum class Transmission { User, Direct, Ack, Relay };
+Transmission txKind = Transmission::User;
 uint8_t pending[MeshPacket::MaxFrame];
 const char* notice = "";
+uint32_t ackSent = 0;
+uint32_t relayed = 0;
+uint32_t ackSkipped = 0;
+struct Acknowledgement {
+    uint32_t to;
+    uint32_t id;
+    uint32_t queuedAt;
+    uint8_t hops;
+    bool proof;
+};
+Acknowledgement ackQueue[4]{};
+uint32_t relayFrom = 0;
+uint32_t relayId = 0;
+struct DirectSend {
+    uint32_t to;
+    uint32_t id;
+    uint32_t sentAt;
+};
+DirectSend directSend{};
 
 Message inbox[InboxSize]{};
 uint8_t newest = InboxSize - 1;
@@ -93,6 +116,7 @@ struct Seen {
     uint32_t id;
     uint32_t at;
     uint32_t ackAt;
+    bool relayOffered;
 };
 Seen seen[48]{};
 uint8_t nextSeen = 0;
@@ -110,10 +134,15 @@ void changeNotice(const char* text)
 
 void cancelTransmission()
 {
+    for (auto& ack : ackQueue) ack = {};
+    if (directSend.id) {
+        directSend = {};
+        changeNotice("Direct send cancelled");
+    }
     if (pendingLength || transmitting) {
         pendingLength = 0;
         transmitting = false;
-        if (!ackTx) {
+        if (txKind == Transmission::User) {
             changeNotice("Send cancelled");
         }
     }
@@ -154,7 +183,7 @@ void startRadio()
     powered = true;
     delay(10);
     // Board TCXO voltage, as in the vendor firmware.
-    const auto modem = profile(config.preset);
+    const auto modem = profile(config.preset, config.frequencySlot);
     error = radio.begin(modem.frequencyMHz, modem.bandwidthKHz, modem.spreadingFactor, modem.codingRate,
                         modem.syncWord, config.power, modem.preambleSymbols, 2.4f);
     if (error == RADIOLIB_ERR_NONE) {
@@ -260,7 +289,7 @@ Seen* findSeen(const MeshPacket::Header& header, uint32_t now)
 Seen& rememberPacket(const MeshPacket::Header& header, uint32_t now)
 {
     auto& entry = seen[nextSeen];
-    entry = {header.from, header.id, now, 0};
+    entry = {header.from, header.id, now, 0, false};
     nextSeen = (nextSeen + 1) % (sizeof(seen) / sizeof(seen[0]));
     return entry;
 }
@@ -275,15 +304,18 @@ void rememberMessage(const MeshPacket::Header& header, const MeshPacket::Receive
     incoming.from = header.from;
     incoming.rssi = rssi;
     incoming.preset = config.preset;
-    incoming.direct = header.encryptedDirect();
+    incoming.direct = header.to == localNode;
+    incoming.encrypted = header.encryptedDirect();
+    incoming.reaction = packet.reaction;
     strlcpy(incoming.text, packet.text, sizeof(incoming.text));
     ++changes;
     // Keep received message contents out of the serial log.
     Serial.printf("Mesh | %s received | %s | RSSI %d dBm | Inbox %u\n",
-                  incoming.direct ? "Encrypted DM" : "Text", channelName(incoming.preset), rssi, messages);
+                  incoming.encrypted ? "Encrypted DM" : incoming.direct ? "Channel DM" : "Text",
+                  channelName(incoming.preset), rssi, messages);
 }
 
-const char* cannotQueue(bool acknowledgement = false)
+const char* cannotQueue()
 {
     if (!config.enabled || !config.transmit) {
         return "Enable TX in LoRa settings";
@@ -291,29 +323,41 @@ const char* cannotQueue(bool acknowledgement = false)
     if (suspended || (!listening && !transmitting)) {
         return "Radio unavailable";
     }
-    if (pendingLength || transmitting) {
+    if (pendingLength || transmitting || directSend.id) {
         return "Send already queued";
     }
     const uint32_t now = millis();
-    if (now - lastAirTime < airTimeDelay || (!acknowledgement && now - txStartedAt < txDelay)) {
+    if (now - lastAirTime < airTimeDelay || now - txStartedAt < txDelay) {
         return "Wait for TX interval";
     }
     return nullptr;
 }
 
-const char* queue(size_t length, bool acknowledgement = false)
+bool userTransmission()
+{
+    return txKind == Transmission::User || txKind == Transmission::Direct;
+}
+
+const char* queue(size_t length, Transmission kind = Transmission::User)
 {
     if (!length) {
         return "Cannot encode packet";
     }
     pendingLength = length;
-    ackTx = acknowledgement;
+    txKind = kind;
     attempts = 0;
     nextTx = millis() + 100 + esp_random() % 451;
-    if (!ackTx) {
+    if (userTransmission()) {
         changeNotice("Queued");
     }
     return nullptr;
+}
+
+void sendFailed(const char* status)
+{
+    if (userTransmission()) changeNotice(status);
+    if (txKind == Transmission::Direct) directSend = {};
+    if (txKind == Transmission::Ack) ++ackSkipped;
 }
 
 void trySend(uint32_t now)
@@ -323,9 +367,7 @@ void trySend(uint32_t now)
         listen();
         if (++attempts >= 5 || scan != RADIOLIB_LORA_DETECTED) {
             pendingLength = 0;
-            if (!ackTx) {
-                changeNotice(scan == RADIOLIB_LORA_DETECTED ? "Channel busy, try later" : "Channel check failed");
-            }
+            sendFailed(scan == RADIOLIB_LORA_DETECTED ? "Channel busy, try later" : "Channel check failed");
         } else {
             nextTx = millis() + 400 + esp_random() % 1201;
         }
@@ -336,9 +378,7 @@ void trySend(uint32_t now)
     pendingLength = 0;
     if (result != RADIOLIB_ERR_NONE) {
         listen();
-        if (!ackTx) {
-            changeNotice("Transmit failed");
-        }
+        sendFailed("Transmit failed");
         return;
     }
     transmitting = true;
@@ -347,7 +387,7 @@ void trySend(uint32_t now)
     // Leave at least nine packet times of silence after each transmission (10% duty cycle).
     lastAirTime = now;
     airTimeDelay = airtimeMs * 10;
-    if (!ackTx) {
+    if (userTransmission()) {
         txStartedAt = now;
         txDelay = config.minSendSeconds * 1000UL;
         changeNotice("Sending");
@@ -359,9 +399,9 @@ bool valid(const Settings& candidate)
     const size_t nameLength = strnlen(candidate.name, sizeof(candidate.name));
     const size_t shortLength = strnlen(candidate.shortName, sizeof(candidate.shortName));
     return nameLength && nameLength <= MeshPacket::MaxName && shortLength && shortLength <= MeshPacket::MaxCallsign &&
-           (candidate.preset == Preset::MediumFast || candidate.preset == Preset::LongFast) &&
+           candidate.preset < Preset::Count && candidate.frequencySlot <= slotCount(candidate.preset) &&
            candidate.enabled <= 1 && candidate.transmit <= 1 && candidate.boosted <= 1 &&
-           candidate.externalAntenna <= 1 && candidate.ignoreMqtt <= 1 &&
+           candidate.externalAntenna <= 1 && candidate.ignoreMqtt <= 1 && candidate.publicRelay <= 1 &&
            candidate.lockPreview <= 1 && candidate.hops <= 7 && candidate.power >= 5 && candidate.power <= 20 &&
            candidate.minSendSeconds >= 30 && candidate.minSendSeconds <= 300 &&
            (candidate.announceMinutes == 0 || (candidate.announceMinutes >= 30 && candidate.announceMinutes <= 360));
@@ -380,6 +420,13 @@ bool load(Preferences& prefs, Settings& candidate)
     if (prefs.isKey(SettingsKey)) {
         return prefs.getBytesLength(SettingsKey) == sizeof(candidate) &&
                prefs.getBytes(SettingsKey, &candidate, sizeof(candidate)) == sizeof(candidate);
+    }
+    if (prefs.isKey(OldSettingsKey)) {
+        uint8_t previous[OldSize];
+        if (prefs.getBytesLength(OldSettingsKey) != sizeof(previous) ||
+            prefs.getBytes(OldSettingsKey, previous, sizeof(previous)) != sizeof(previous)) return false;
+        memcpy(&candidate, previous, OldFields);
+        return true;
     }
     uint8_t legacy[LegacySize];
     if (prefs.getBytesLength(LegacySettingsKey) == LegacySize &&
@@ -427,6 +474,62 @@ uint8_t responseHops(const MeshPacket::Header& header)
     return min(travelled, config.hops);
 }
 
+void rememberAck(const MeshPacket::Header& header, bool proof, uint32_t now)
+{
+    if (!config.transmit) {
+        ++ackSkipped;
+        return;
+    }
+    Acknowledgement* free = nullptr;
+    for (auto& ack : ackQueue) {
+        if (ack.id == header.id && ack.to == header.from) return;
+        if (!free && (!ack.id || now - ack.queuedAt >= AckTimeoutMs)) free = &ack;
+    }
+    if (free) *free = {header.from, header.id, now, responseHops(header), proof};
+    else ++ackSkipped;
+}
+
+void stageAck(uint32_t now)
+{
+    if (!config.transmit || !listening || pendingLength || transmitting || now - lastAirTime < airTimeDelay) return;
+    for (auto& ack : ackQueue) {
+        if (!ack.id) continue;
+        if (now - ack.queuedAt >= AckTimeoutMs) {
+            ++ackSkipped;
+            ack = {};
+            continue;
+        }
+        const auto* key = ack.proof ? keyFor(ack.to) : nullptr;
+        if (ack.proof && !key) {
+            ++ackSkipped;
+            ack = {};
+            continue;
+        }
+        const size_t size = MeshPacket::encodeAck(pending, channelName(config.preset), localNode, ack.to,
+                                                   esp_random(), ack.hops, ack.id, key);
+        ack = {};
+        if (queue(size, Transmission::Ack)) ++ackSkipped;
+        return;
+    }
+}
+
+void acceptReceipt(const MeshPacket::Header& header, const MeshPacket::Received& packet)
+{
+    if (!directSend.sentAt || header.from != directSend.to || packet.requestId != directSend.id) return;
+    if (packet.routingError) {
+        changeNotice("Peer reported a routing error");
+        directSend = {};
+        return;
+    }
+    const auto* key = packet.hasAckProof ? keyFor(header.from) : nullptr;
+    const bool proven = header.encryptedDirect() || (key && MeshPacket::verifyAck(packet, header, *key));
+    if (packet.hasAckProof && !proven) return;
+    directSend = {};
+    changeNotice(proven ? "Delivered to peer" : "Peer ACK (unverified)");
+    Serial.println(proven ? "Mesh | Direct ACK verified" : "Mesh | Direct ACK without proof");
+    if (header.wantAck && header.id) rememberAck(header, header.encryptedDirect(), millis());
+}
+
 const char* queueNodeInfoTo(uint32_t to, uint32_t requestId, uint8_t hops)
 {
     if (const char* reason = cannotQueue()) {
@@ -437,9 +540,13 @@ const char* queueNodeInfoTo(uint32_t to, uint32_t requestId, uint8_t hops)
                                             identityReady ? &publicKey : nullptr, to, requestId));
 }
 
-void accept(const MeshPacket::Header& header, const MeshPacket::Received& packet, int16_t rssi,
-            const MeshCrypto::Key* directKey)
+void accept(uint8_t* frame, size_t length, const MeshPacket::Header& header,
+            const MeshPacket::Received& packet, int16_t rssi)
 {
+    if (packet.type == MeshPacket::Type::Routing) {
+        acceptReceipt(header, packet);
+        return;
+    }
     const uint32_t now = millis();
     Seen* seenBefore = findSeen(header, now);
     auto& seenEntry = seenBefore ? *seenBefore : rememberPacket(header, now);
@@ -456,16 +563,20 @@ void accept(const MeshPacket::Header& header, const MeshPacket::Received& packet
     if (!seenBefore) {
         rememberMessage(header, packet, rssi);
     }
-    // ACK only authenticated messages addressed to this device when explicitly requested.
-    // Retries can get another ACK, while the message itself stays deduplicated.
-    if (directKey && header.wantAck && !packet.requestId &&
-        (!seenEntry.ackAt || now - seenEntry.ackAt >= 3000) && !cannotQueue(true)) {
-        const auto size = MeshPacket::encodeAck(pending, channelName(config.preset), localNode, header.from,
-                                               esp_random(), responseHops(header), header.id, *directKey);
-        if (size) {
-            queue(size, true);
-            seenEntry.ackAt = now;
-        }
+    if (header.to == MeshPacket::Broadcast && header.hops < header.startHops) seenEntry.relayOffered = true;
+    if (!seenEntry.relayOffered && config.transmit && config.publicRelay && !pendingLength &&
+        now - lastAirTime >= airTimeDelay && MeshPacket::relayPublicText(frame, header, localNode)) {
+        memcpy(pending, frame, length);
+        relayFrom = header.from;
+        relayId = header.id;
+        queue(length, Transmission::Relay);
+        seenEntry.relayOffered = true;
+        nextTx += 400;  // Give other nodes a chance to relay first.
+    }
+    if (header.to == localNode && header.wantAck && header.id &&
+        (!seenEntry.ackAt || now - seenEntry.ackAt >= 3000)) {
+        rememberAck(header, header.encryptedDirect(), now);
+        seenEntry.ackAt = now;
     }
 }
 }
@@ -501,13 +612,28 @@ void beginIdentity()
 
 const char* channelName(Preset preset)
 {
-    return preset == Preset::MediumFast ? "MediumFast" : "LongFast";
+    constexpr const char* Names[] = {"MediumFast", "LongFast", "ShortFast", "ShortSlow", "MediumSlow", "LongMod", "LongSlow"};
+    return Names[static_cast<unsigned>(preset < Preset::Count ? preset : Preset::MediumFast)];
 }
 
-Profile profile(Preset preset)
+uint8_t slotCount(Preset preset)
 {
-    return {FrequencyMHz, BandwidthKHz, static_cast<uint8_t>(preset == Preset::MediumFast ? 9 : 11),
-            5, SyncWord, PreambleSymbols};
+    return preset == Preset::LongModerate || preset == Preset::LongSlow ? 2 : 1;
+}
+
+Profile profile(Preset preset, uint8_t slot)
+{
+    constexpr uint8_t Sf[] = {9, 11, 7, 8, 10, 11, 12};
+    const uint8_t slots = slotCount(preset);
+    if (!slot || slot > slots) {
+        uint32_t hash = 5381;
+        for (const char* name = channelName(preset); *name; ++name) hash = hash * 33 + *name;
+        slot = hash % slots + 1;
+    }
+    const float bandwidth = 250.0f / slots;
+    return {BandStartMHz + (slot - 0.5f) * bandwidth / 1000, bandwidth,
+            Sf[static_cast<unsigned>(preset < Preset::Count ? preset : Preset::MediumFast)],
+            static_cast<uint8_t>(slots == 2 ? 8 : 5), SyncWord, PreambleSymbols, slot};
 }
 
 void begin()
@@ -558,16 +684,23 @@ bool save(const Settings& candidate)
     }
     const bool reconfigure = config.enabled != candidate.enabled || config.preset != candidate.preset ||
                              config.power != candidate.power || config.boosted != candidate.boosted ||
-                             config.externalAntenna != candidate.externalAntenna;
+                             config.externalAntenna != candidate.externalAntenna ||
+                             config.frequencySlot != candidate.frequencySlot;
     const bool reschedule = config.announceMinutes != candidate.announceMinutes ||
                             config.transmit != candidate.transmit || config.enabled != candidate.enabled;
     config = candidate;
     if (!config.enabled || reconfigure) {
         stopRadio();
         startRadio();
-    } else if (!config.transmit && (pendingLength || transmitting)) {
-        stopRadio();
-        startRadio();
+    } else if (!config.transmit) {
+        if (transmitting) {
+            stopRadio();
+            startRadio();
+        } else {
+            cancelTransmission();
+        }
+    } else if (!config.publicRelay && pendingLength && txKind == Transmission::Relay) {
+        pendingLength = 0;
     }
     if (reschedule) {
         scheduleAnnouncement();
@@ -599,12 +732,22 @@ void poll()
         transmitting = false;
         if ((flags & RADIOLIB_SX126X_IRQ_TX_DONE) && result == RADIOLIB_ERR_NONE) {
             ++sent;
-            if (!ackTx) {
+            if (txKind == Transmission::Ack) {
+                ++ackSent;
+                Serial.println("Mesh | ACK sent");
+            } else if (txKind == Transmission::Relay) {
+                ++relayed;
+                Serial.println("Mesh | Public text relayed");
+            } else if (txKind == Transmission::Direct) {
+                directSend.sentAt = millis();
+                changeNotice("Waiting for peer ACK");
+                Serial.println("Mesh | Direct TX complete");
+            } else {
                 changeNotice("Sent");
                 Serial.printf("Mesh | TX complete | %s\n", channelName(config.preset));
             }
-        } else if (!ackTx) {
-            changeNotice("Transmit timed out");
+        } else {
+            sendFailed("Transmit timed out");
         }
         listen();
     }
@@ -626,10 +769,14 @@ void poll()
         (header.to != MeshPacket::Broadcast && header.to != localNode) || header.from == localNode) {
         return;
     }
+    if (pendingLength && txKind == Transmission::Relay && header.from == relayFrom && header.id == relayId &&
+        header.hops < header.startHops) {
+        pendingLength = 0;
+    }
     const auto* directKey = header.encryptedDirect() ? keyFor(header.from) : nullptr;
     MeshPacket::Received packet{};
     if (MeshPacket::decode(frame, length, header, channelName(config.preset), localNode, packet, directKey)) {
-        accept(header, packet, rssi, directKey);
+        accept(frame, length, header, packet, rssi);
     }
 }
 
@@ -645,6 +792,11 @@ void update()
         startRadio();
         return;
     }
+    if (directSend.sentAt && now - directSend.sentAt >= AckTimeoutMs) {
+        directSend = {};
+        changeNotice("Sent, no peer ACK");
+    }
+    stageAck(now);
     if (listening && pendingLength && reached(now, nextTx)) {
         if (radio.getIrqFlags() & (RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_RX_DONE)) {
             // Give an already arriving packet a chance to finish before starting CAD.
@@ -652,9 +804,7 @@ void update()
                 nextTx = now + 650;
             } else {
                 pendingLength = 0;
-                if (!ackTx) {
-                    changeNotice("Channel busy, try later");
-                }
+                sendFailed("Channel busy, try later");
             }
             return;
         }
@@ -682,19 +832,23 @@ const char* status()
 
 void printStatus()
 {
+    const auto modem = profile(config.preset, config.frequencySlot);
     Serial.printf("Mesh | %s | EU_868 %.3f MHz | %s | TX %s | Hops %u | Min gap %u s | Node info %u min | %u dBm | Boost %s | Preview %s\n",
-                  status(), FrequencyMHz, channelName(config.preset), config.transmit ? "on" : "off",
+                  status(), modem.frequencyMHz, channelName(config.preset), config.transmit ? "on" : "off",
                   config.hops, config.minSendSeconds, config.announceMinutes, config.power,
                   config.boosted ? "on" : "off", config.lockPreview ? "on" : "off");
     Serial.printf("Mesh | Frames %lu | RX errors %lu | Inbox %u | Sent %lu | Radio code %d\n",
                   static_cast<unsigned long>(rxFrames), static_cast<unsigned long>(crcErrors), messages,
                   static_cast<unsigned long>(sent), error);
-    const auto modem = profile(config.preset);
     Serial.printf("Mesh profile | BW %.0f kHz | SF %u | CR 4/%u | Sync 0x%02x | Preamble %u | Antenna %s | MQTT %s\n",
                   modem.bandwidthKHz, modem.spreadingFactor, modem.codingRate, modem.syncWord,
                   modem.preambleSymbols, config.externalAntenna ? "external" : "internal",
                   config.ignoreMqtt ? "ignored" : "allowed");
     Serial.printf("Mesh PKI | Identity %s | Known peers %u\n", identityReady ? "ready" : "unavailable", peerCount());
+    Serial.printf("Mesh delivery | Slot %u (%s) | ACK %s | Sent %lu | Skipped %lu | Public relay %s | Relayed %lu\n",
+                  modem.slot, config.frequencySlot ? "fixed" : "auto", config.transmit ? "enabled" : "TX off",
+                  static_cast<unsigned long>(ackSent), static_cast<unsigned long>(ackSkipped),
+                  config.publicRelay ? "on" : "off", static_cast<unsigned long>(relayed));
 }
 
 unsigned messageCount()
@@ -795,8 +949,10 @@ const char* queueDirect(uint32_t to, const MeshCrypto::Key& expectedKey, const c
     if (!packetRandom[0]) {
         return "Retry sending";
     }
-    return queue(MeshPacket::encodeDirect(pending, localNode, to, packetRandom[0], config.hops, text,
-                                          *shared, packetRandom[1]));
+    const auto* reason = queue(MeshPacket::encodeDirect(pending, localNode, to, packetRandom[0], config.hops, text,
+                                                         *shared, packetRandom[1]), Transmission::Direct);
+    if (!reason) directSend = {to, packetRandom[0], 0};
+    return reason;
 }
 
 const char* sendStatus()

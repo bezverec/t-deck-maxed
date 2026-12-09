@@ -2,6 +2,7 @@
 
 #include <ctype.h>
 
+#include "mesh_text.h"
 #include "ui_layout.h"
 
 namespace {
@@ -14,6 +15,7 @@ constexpr Ui::Rect AnnounceName{160, 254, 68, 32};
 constexpr Ui::Rect Back{12, 251, 99, 32};
 constexpr Ui::Rect Accept{129, 251, 99, 32};
 constexpr Ui::Rect SettingsBack{80, 237, 80, 31};
+constexpr Ui::Rect EmojiButton{162, 214, 66, 27};
 constexpr int VisiblePeers = 5;
 
 Ui::Rect peerRow(int slot)
@@ -42,28 +44,72 @@ void line(Adafruit_GFX& display, int x, int y, const char* text, size_t maxChars
     display.write(reinterpret_cast<const uint8_t*>(text), strnlen(text, maxChars));
 }
 
+Ui::Rect emojiChoice(unsigned index)
+{
+    return {12 + static_cast<int>(index) * 27, 212, 24, 28};
+}
+
+void drawEmoji(Adafruit_GFX& display, const MeshText::Emoji& emoji, int x, int y, int scale = 1)
+{
+    for (int row = 0; row < 7; ++row) {
+        for (int column = 0; column < 7; ++column) {
+            if (emoji.rows[row] & (0x40 >> column)) {
+                display.fillRect(x + column * scale, y + row * scale, scale, scale, GxEPD_BLACK);
+            }
+        }
+    }
+}
+
+int glyphWidth(uint32_t code)
+{
+    if (code == 0xfe0f || code == 0xfe0e || code == 0x200d || (code >= 0x1f3fb && code <= 0x1f3ff)) return 0;
+    return MeshText::emoji(code) ? 8 : 6;
+}
+
+const char* lineEnd(const char* at, int width, bool wrapWords)
+{
+    const char* lastSpace = nullptr;
+    int used = 0;
+    while (*at && *at != '\n' && *at != '\r') {
+        const char* next = at;
+        const auto code = MeshText::next(next);
+        const int span = glyphWidth(code);
+        if (used + span > width) return wrapWords && lastSpace ? lastSpace : at;
+        if (code == ' ' && used >= width / 2) lastSpace = at;
+        used += span;
+        at = next;
+    }
+    return at;
+}
+
 void lines(Adafruit_GFX& display, int x, int y, const char* text, size_t width, int rows, int pitch)
 {
-    for (int i = 0; i < rows && *text; ++i) {
-        const size_t size = strlen(text);
-        size_t count = min(width, size);
-        if (size > width && i + 1 < rows) {
-            size_t split = count;
-            while (split > width / 2 && text[split] != ' ') {
-                --split;
+    const int pixels = static_cast<int>(width) * 6;
+    for (int row = 0; row < rows && *text; ++row) {
+        const bool lastRow = row + 1 == rows;
+        const char* end = lineEnd(text, pixels, !lastRow);
+        const bool truncated = lastRow && *end;
+        if (truncated) end = lineEnd(text, pixels - 18, false);
+        int cursor = x;
+        while (text < end) {
+            const auto code = MeshText::next(text);
+            const auto span = glyphWidth(code);
+            if (!span) continue;
+            if (const auto* icon = MeshText::emoji(code)) {
+                drawEmoji(display, *icon, cursor, y);
+            } else {
+                display.setCursor(cursor, y);
+                display.write(static_cast<uint8_t>(MeshText::ascii(code)));
             }
-            if (text[split] == ' ') {
-                count = split;
-            }
+            cursor += span;
         }
-        if (i + 1 == rows && size > width) {
-            line(display, x, y, text, count - 3);
-            display.print("...");
+        if (truncated) {
+            line(display, cursor, y, "...");
             return;
         }
-        line(display, x, y, text, count);
-        text += count;
-        if (*text == ' ') {
+        while (*text == ' ') ++text;
+        if (*text == '\r') ++text;
+        if (*text == '\n') {
             ++text;
         }
         y += pitch;
@@ -89,6 +135,7 @@ void MeshMenu::open(bool settings)
     editor_ = Editor::None;
     changed_ = false;
     details_ = false;
+    emojiPicker_ = false;
     choosingPeer_ = false;
     row_ = first_ = 0;
     selected_ = 0;
@@ -125,10 +172,12 @@ void MeshMenu::adjust(int direction)
     const int step = direction < 0 ? -1 : 1;
     switch (row_) {
     case Enabled: setToggle(draft_.enabled); break;
-    case Preset:
-        draft_.preset = draft_.preset == MeshRadio::Preset::MediumFast ? MeshRadio::Preset::LongFast :
-                                                                         MeshRadio::Preset::MediumFast;
+    case Preset: {
+        const int count = static_cast<int>(MeshRadio::Preset::Count);
+        draft_.preset = static_cast<MeshRadio::Preset>((static_cast<int>(draft_.preset) + count + step) % count);
+        if (draft_.frequencySlot > MeshRadio::slotCount(draft_.preset)) draft_.frequencySlot = 0;
         break;
+    }
     case Name: openEditor(Editor::Name, draft_.name); return;
     case ShortName: openEditor(Editor::ShortName, draft_.shortName); return;
     case Transmit: setToggle(draft_.transmit); break;
@@ -137,6 +186,12 @@ void MeshMenu::adjust(int direction)
     case Announce: draft_.announceMinutes = stepValue(draft_.announceMinutes, step, Announcements); break;
     case Power: draft_.power = stepValue(draft_.power, step, PowerLevels); break;
     case Boost: setToggle(draft_.boosted); break;
+    case FrequencySlot: {
+        const int choices = MeshRadio::slotCount(draft_.preset) + 1;
+        draft_.frequencySlot = (draft_.frequencySlot + choices + step) % choices;
+        break;
+    }
+    case PublicRelay: setToggle(draft_.publicRelay); break;
     case Preview: setToggle(draft_.lockPreview); break;
     case Antenna:
         setToggle(draft_.externalAntenna);
@@ -155,8 +210,24 @@ void MeshMenu::openEditor(Editor editor, const char* initial)
 {
     editor_ = editor;
     strlcpy(text_, initial, sizeof(text_));
+    emojiPicker_ = false;
     symbols_ = false;
     notice_ = "";
+    redraw_ = true;
+}
+
+void MeshMenu::insertEmoji(unsigned index)
+{
+    if (index >= MeshText::EmojiCount) return;
+    const char* emoji = MeshText::Emojis[index].utf8;
+    const size_t length = strlen(text_);
+    if (length + strlen(emoji) > MeshPacket::MaxText) {
+        notice_ = "Message is full";
+    } else {
+        strlcpy(text_ + length, emoji, sizeof(text_) - length);
+        notice_ = "";
+    }
+    emojiPicker_ = false;
     redraw_ = true;
 }
 
@@ -251,6 +322,15 @@ bool MeshMenu::handleKey(Keypad::Key key, bool shifted)
         return false;
     }
     if (editing()) {
+        if (emojiPicker_) {
+            if (ch == Keypad::Enter) insertEmoji(emojiSelection_);
+            else if (ch == Keypad::Delete || ch == Keypad::Sym) emojiPicker_ = false;
+            else if (ch == 'a' || ch == 'd') {
+                emojiSelection_ = (emojiSelection_ + MeshText::EmojiCount + (ch == 'a' ? -1 : 1)) % MeshText::EmojiCount;
+            }
+            redraw_ = true;
+            return false;
+        }
         const size_t length = strlen(text_);
         const size_t limit = editor_ == Editor::Name ? MeshPacket::MaxName :
                              editor_ == Editor::ShortName ? MeshPacket::MaxCallsign : MeshPacket::MaxText;
@@ -262,8 +342,11 @@ bool MeshMenu::handleKey(Keypad::Key key, bool shifted)
             }
             text_[0] = '\0';
             editor_ = Editor::None;
-        } else if (ch == Keypad::Delete && length) {
-            text_[length - 1] = '\0';
+        } else if (ch == Keypad::Delete) {
+            MeshText::eraseLast(text_);
+        } else if (ch == Keypad::Sym && editor_ == Editor::Message) {
+            emojiPicker_ = true;
+            emojiSelection_ = 0;
         } else if (ch == Keypad::Alt || ch == Keypad::Sym) {
             symbols_ = !symbols_;
         } else {
@@ -333,7 +416,21 @@ bool MeshMenu::handleTap(int x, int y)
         return false;
     }
     if (editing()) {
-        if (Back.contains(x, y)) {
+        if (emojiPicker_) {
+            if (Back.contains(x, y)) emojiPicker_ = false;
+            else if (Accept.contains(x, y)) insertEmoji(emojiSelection_);
+            else {
+                for (unsigned index = 0; index < MeshText::EmojiCount; ++index) {
+                    if (emojiChoice(index).contains(x, y)) {
+                        insertEmoji(index);
+                        break;
+                    }
+                }
+            }
+            redraw_ = true;
+        } else if (editor_ == Editor::Message && EmojiButton.contains(x, y)) {
+            handleKey({Keypad::Sym, 0, 0}, false);
+        } else if (Back.contains(x, y)) {
             handleKey({Keypad::Delete, Keypad::Delete, Keypad::Delete}, true);
         } else if (Accept.contains(x, y)) {
             finishEditor();
@@ -350,7 +447,7 @@ bool MeshMenu::handleTap(int x, int y)
         } else {
             for (int slot = 0; slot < VisibleRows; ++slot) {
                 const auto row = settingRow(slot);
-                if (row.contains(x, y)) {
+                if (first_ + slot < RowCount && row.contains(x, y)) {
                     select(first_ + slot);
                     adjust(reduceButton(row).contains(x, y) ? -1 : raiseButton(row).contains(x, y) ? 1 : 0);
                     break;
@@ -387,24 +484,40 @@ void MeshMenu::drawEditor(Adafruit_GFX& display) const
     }
     display.drawRoundRect(12, 75, 216, 132, 4, GxEPD_BLACK);
     lines(display, 19, 88, text_, 33, 7, 15);
-    line(display, 12, 223, notice_ && notice_[0] ? notice_ : symbols_ ? "Symbols mode" : "Type on keyboard");
+    if (emojiPicker_) {
+        for (unsigned index = 0; index < MeshText::EmojiCount; ++index) {
+            const auto cell = emojiChoice(index);
+            display.drawRect(cell.x, cell.y, cell.width, cell.height, GxEPD_BLACK);
+            if (index == emojiSelection_) display.drawRect(cell.x + 2, cell.y + 2, cell.width - 4, cell.height - 4, GxEPD_BLACK);
+            drawEmoji(display, MeshText::Emojis[index], cell.x + 5, cell.y + 7, 2);
+        }
+        Ui::button(display, Back, "Back");
+        Ui::button(display, Accept, "Insert emoji");
+        line(display, 12, 305, "A/D Choose    Enter Insert");
+        return;
+    }
+    line(display, 12, 223, symbols_ ? "Symbols mode" : "Type on keyboard");
+    if (composing) Ui::button(display, EmojiButton, "Sym Emoji");
     Ui::button(display, Back, "Cancel");
     Ui::button(display, Accept, composing ? "Send" : "Use name");
+    if (notice_ && notice_[0]) line(display, 12, 289, notice_);
     line(display, 12, 305, "Alt Symbols   Shift+Del Cancel");
 }
 
 void MeshMenu::drawSettings(Adafruit_GFX& display) const
 {
-    constexpr const char* Labels[] = {"LoRa radio", "Public channel", "Device name", "Short name", "Transmit",
+    constexpr const char* Labels[] = {"LoRa radio", "Modem preset", "Device name", "Short name", "Transmit",
                                       "Hop limit", "Min. TX gap", "Announce name", "TX power", "Boost RX gain",
-                                      "Lock preview", "Antenna", "Ignore MQTT", "Radio details"};
+                                      "Lock preview", "Antenna", "Ignore MQTT", "Frequency slot", "Public relay", "Radio details"};
     const String values[] = {draft_.enabled ? "On" : "Off", MeshRadio::channelName(draft_.preset),
                             draft_.name, draft_.shortName, draft_.transmit ? "On" : "Off",
                             String(draft_.hops), String(draft_.minSendSeconds) + " s",
                             draft_.announceMinutes ? String(draft_.announceMinutes) + " min" : "Off",
                             String(draft_.power) + " dBm", draft_.boosted ? "On" : "Off",
                             draft_.lockPreview ? "Show" : "Hide", draft_.externalAntenna ? "Ext." : "Int.",
-                            draft_.ignoreMqtt ? "On" : "Off", "Open"};
+                            draft_.ignoreMqtt ? "On" : "Off",
+                            draft_.frequencySlot ? String(draft_.frequencySlot) : String("Auto"),
+                            draft_.publicRelay ? "On" : "Off", "Open"};
     line(display, 12, 45, "EU_868   869.525 MHz");
     for (int slot = 0; slot < VisibleRows; ++slot) {
         const int index = first_ + slot;
@@ -445,7 +558,9 @@ void MeshMenu::drawInbox(Adafruit_GFX& display) const
         MeshRadio::senderName(item->from, sender, sizeof(sender));
         line(display, 19, 81, sender, 33);
         display.setCursor(19, 94);
-        display.printf("%s  %d dBm  %u/%u", item->direct ? "Encrypted DM" : MeshRadio::channelName(item->preset), item->rssi,
+        const char* type = item->reaction ? "Reaction" : item->encrypted ? "Encrypted DM" :
+                           item->direct ? "Channel DM" : MeshRadio::channelName(item->preset);
+        display.printf("%s  %d dBm  %u/%u", type, item->rssi,
                        selected_ + 1, MeshRadio::messageCount());
         lines(display, 19, 115, item->text, 33, 7, 11);
     } else {
@@ -497,12 +612,15 @@ void MeshMenu::drawPeers(Adafruit_GFX& display) const
 
 void MeshMenu::drawDetails(Adafruit_GFX& display) const
 {
-    const auto modem = MeshRadio::profile(draft_.preset);
+    const auto modem = MeshRadio::profile(draft_.preset, draft_.frequencySlot);
     const auto& active = MeshRadio::settings();
-    line(display, 12, 49, "EU_868 | public slot 1");
+    display.setCursor(12, 49);
+    display.printf("EU_868 | Slot %u (%s)", modem.slot, draft_.frequencySlot ? "fixed" : "auto");
     const bool pending = draft_.preset != active.preset || draft_.externalAntenna != active.externalAntenna ||
                          draft_.power != active.power || draft_.boosted != active.boosted ||
-                         draft_.ignoreMqtt != active.ignoreMqtt || draft_.enabled != active.enabled;
+                         draft_.ignoreMqtt != active.ignoreMqtt || draft_.enabled != active.enabled ||
+                         draft_.frequencySlot != active.frequencySlot || draft_.publicRelay != active.publicRelay ||
+                         draft_.transmit != active.transmit;
     line(display, 12, 64, pending ? "Preview of unsaved settings" : MeshRadio::status());
     display.drawRoundRect(12, 82, 216, 139, 4, GxEPD_BLACK);
     display.setCursor(21, 94);

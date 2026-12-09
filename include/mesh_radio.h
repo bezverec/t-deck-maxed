@@ -3,7 +3,7 @@
 #include "mesh_packet.h"
 
 namespace MeshRadio {
-enum class Preset : uint8_t { MediumFast, LongFast };
+enum class Preset : uint8_t { MediumFast, LongFast, ShortFast, ShortSlow, MediumSlow, LongModerate, LongSlow, Count };
 constexpr int PeerCapacity = 32;
 
 struct Settings {
@@ -20,6 +20,8 @@ struct Settings {
     uint8_t lockPreview = 1;
     uint8_t externalAntenna = 0;
     uint8_t ignoreMqtt = 0;
+    uint8_t publicRelay = 0;
+    uint8_t frequencySlot = 0;
 };
 
 struct Profile {
@@ -29,6 +31,7 @@ struct Profile {
     uint8_t codingRate;
     uint8_t syncWord;
     uint8_t preambleSymbols;
+    uint8_t slot;
 };
 
 struct Message {
@@ -36,6 +39,8 @@ struct Message {
     int16_t rssi;
     Preset preset;
     bool direct;
+    bool encrypted;
+    bool reaction;
     char text[MeshPacket::MaxFrame + 1];
 };
 
@@ -47,7 +52,8 @@ void update();
 const Settings& settings();
 bool save(const Settings& settings);
 const char* channelName(Preset preset);
-Profile profile(Preset preset);
+Profile profile(Preset preset, uint8_t slot = 0);
+uint8_t slotCount(Preset preset);
 const char* status();
 void printStatus();
 unsigned messageCount();

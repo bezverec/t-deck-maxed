@@ -19,7 +19,7 @@ public:
 private:
     enum class Editor : uint8_t { None, Name, ShortName, Message };
     enum Row : uint8_t { Enabled, Preset, Name, ShortName, Transmit, Hops, SendGap, Announce,
-                         Power, Boost, Preview, Antenna, MqttFilter, RadioDetails, RowCount };
+                         Power, Boost, Preview, Antenna, MqttFilter, FrequencySlot, PublicRelay, RadioDetails, RowCount };
     void select(int row);
     void adjust(int direction);
     void openEditor(Editor editor, const char* initial);
@@ -27,6 +27,7 @@ private:
     void selectPeer(int offset);
     void composeDirect();
     void finishEditor();
+    void insertEmoji(unsigned index);
     void drawEditor(Adafruit_GFX& display) const;
     void drawSettings(Adafruit_GFX& display) const;
     void drawDetails(Adafruit_GFX& display) const;
@@ -41,6 +42,8 @@ private:
     bool details_ = false;
     bool choosingPeer_ = false;
     bool symbols_ = false;
+    bool emojiPicker_ = false;
+    unsigned emojiSelection_ = 0;
     int row_ = 0;
     int first_ = 0;
     unsigned selected_ = 0;
