@@ -19,6 +19,7 @@ struct Page {
 };
 
 bool mount(bool remount = false);
+void unmount();
 bool mounted();
 void printStatus();
 void fileName(unsigned id, Name& name);

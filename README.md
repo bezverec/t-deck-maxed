@@ -16,19 +16,21 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, and **Web** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. The last page shows the remaining tiles. In **Messages**, **Q/P** browses newer or older LoRa messages. Both keys work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
+Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, **Web**, and **Power off** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. In **Messages**, **Q/P** browses newer or older LoRa messages. Both keys work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
 
 Open **Settings → Tile order** to rearrange the Home tiles. Tap a row and use **Up/Down**, or select it with **W/S** and move it with **A/D**. Use **Prev/Next** or **Q/P** to browse the rest of the list. **Save** or **Enter** applies the order and keeps it across restarts. **Default** restores the original order in the editor. Save to apply it, or use **Cancel** or **Del** to discard changes.
 
-Tap **Lock** on Home or press **L** to lock the device. The e-paper shows the local clock, date, cached weather, and selected lock mode. Both lights turn off. Press **W** to unlock and return Home.
+Tap **Lock** on Home or press **L** to lock the device. The e-paper shows the local clock, date, cached weather, and selected lock mode. Both lights turn off. Press **U** to unlock and return Home.
 
 Press **Space** to light the screen and keyboard for ten seconds. Press it again to end the preview early. Hold **Space** and press **L** to keep both lights on until you repeat the shortcut or turn off the device. These shortcuts work while locked and use temporary brightness when a saved light level is zero. The processor stays awake while the shortcut is keeping the lights on. Space and L retain their normal text-entry behavior in the Wi-Fi and NTP editors.
 
 In **Settings → Lock mode**, choose **Normal** or **Power saver**. **Normal** is the default and keeps the processor, Wi-Fi, and enabled LoRa radio active while locked. New public LoRa messages appear below the cached forecast. **Power saver** pauses Wi-Fi, GPS, and LoRa and puts the ESP32-S3 in light sleep between clock updates and key events. Unlocking restores the paused services. The clock keeps running from its last synchronization.
 
-In **Settings → GPS**, choose **On** or **Off**. Off cuts power to the receiver and is saved when leaving Settings. **Settings → GPS on lock → Power off** turns an enabled GPS receiver off during a **Normal** lock while Wi-Fi and LoRa stay active. Unlock with **W** to restart the receiver. **Keep on** leaves GPS active in Normal when it is enabled. USB serial `n` reports whether GPS is off, paused while locked, or receiving data.
+In **Settings → GPS**, choose **On** or **Off**. Off cuts power to the receiver and is saved when leaving Settings. **Settings → GPS on lock → Power off** turns an enabled GPS receiver off during a **Normal** lock while Wi-Fi and LoRa stay active. Unlock with **U** to restart the receiver. **Keep on** leaves GPS active in Normal when it is enabled. USB serial `n` reports whether GPS is off, paused while locked, or receiving data.
 
-USB serial `l` can start the lock. In **Power saver**, USB disconnects while the processor sleeps. Reopen the serial monitor after pressing **W**. Send `z` for the selected mode and the last session's sleep and keypad wake statistics. For a battery-only check, unplug USB and leave the device locked in **Power saver** for about two minutes. Wake with **W**, reconnect USB, and send `z` to read the last sample. **Diagnostics** and USB serial `b` show the battery gauge's current reading and remaining capacity.
+USB serial `l` can start the lock. In **Power saver**, USB disconnects while the processor sleeps. Reopen the serial monitor after pressing **U**. Send `z` for the selected mode and the last session's sleep and keypad wake statistics. For a battery-only check, unplug USB and leave the device locked in **Power saver** for about two minutes. Wake with **U**, reconnect USB, and send `z` to read the last sample. **Diagnostics** and USB serial `b` show the battery gauge's current reading and remaining capacity.
+
+Open the **Power off** tile on Home to shut down. Tap **Power off**, or use **D** to select it and **Enter** to confirm. **Cancel** is selected when the dialog opens. The firmware stops the peripherals, unmounts microSD, and puts the ESP32-S3 into deep sleep. The battery and USB charging circuit stay connected. The e-paper keeps the **Powered off** message. Press the physical **RESET** button to boot again. Save any recordings kept in RAM before powering off. [LILYGO board schematic](https://github.com/Xinyuan-LilyGO/T-Deck-MAX/blob/master/hardware/T-Deck%20Pro%20Max%20V0.1%2025-09-11/T-Deck%20Pro%20Max%20V0.1%2025-09-11.pdf) · [ESP32-S3 sleep modes](https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32s3/api-reference/system/sleep_modes.html)
 
 ## Weather
 
@@ -50,11 +52,11 @@ On startup, the device tries the saved network first. If it has no profile or ca
 
 ## Device settings
 
-Open Settings from Home or press **G** from the Wi-Fi list or IP screen. Use **W/S** or tap **Prev/Next** to browse the settings rows. Tap **−/+** or press **A/D** to adjust the display front light and keyboard backlight in 10% steps.
+Open Settings from Home or press **G** from the Wi-Fi list or IP screen. Tap **Prev/Next** or press **Q/P** to change the whole page. Settings shows six rows per page and two rows on the last page. **W/S** moves one row at a time and changes the page when the selection crosses a page boundary. Tap **−/+** or press **A/D** to adjust the display front light and keyboard backlight in 10% steps.
 
 Tap **Vibrations** or press **Enter** on that row to toggle feedback. **A** turns it off and **D** turns it on. With vibrations enabled, tap **Test vibration** or press **Enter** on that row to play a brief double click. Leaving Settings saves the values for the next boot. **H** and **Del** both save and return home.
 
-Over USB serial, send `p` to read the current settings and PWM duty values. Send `g` to open the menu, then use `w`, `s`, `a`, `d`, a newline (Enter), and Backspace in the menu.
+From Home, send USB serial `p` to read the current settings and PWM duty values. Send `g` to open the menu. Use `q` and `p` to change pages, `?` to read the current page and selection, `w` and `s` to move, and `a` and `d` to adjust. A newline acts as Enter and Backspace saves and returns Home.
 
 ## Recorder
 
@@ -120,7 +122,7 @@ Open **Calculator** or press **C** from Home. Use the touch buttons or the numbe
 
 ## Touch buttons
 
-The three buttons below the display are **Back** on the left, **Home** in the middle, and **Enter** on the right. Back exits the current step, such as a folder or an editor. Home returns directly to the launcher. Enter acts like the keyboard key on the current screen. The lock screen still uses the physical **W** key to unlock. USB serial reports the button ID and action.
+The three buttons below the display are **Back** on the left, **Home** in the middle, and **Enter** on the right. Back exits the current step, such as a folder or an editor. Home returns directly to the launcher. Enter acts like the keyboard key on the current screen. Use the physical **U** key to unlock. USB serial reports the button ID and action.
 
 ## Hardware diagnostics
 

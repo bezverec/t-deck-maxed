@@ -102,7 +102,6 @@ void DeviceSettings::open(bool keepSelection)
 {
     if (!keepSelection) {
         row_ = DisplayLight;
-        firstRow_ = 0;
     }
     notice_ = "";
     redraw_ = true;
@@ -207,6 +206,13 @@ bool DeviceSettings::disableMotor()
     return BoardIO::setExpanderOutput(Board::MotorEnable, false);
 }
 
+void DeviceSettings::powerDown()
+{
+    lightOverride_ = LightOverride::None;
+    setLightsSuspended(true);
+    if (!disableMotor()) Serial.println("Power off | Vibration power control failed");
+}
+
 void DeviceSettings::setVibrations(bool enabled)
 {
     if (enabled == values_.vibrations) {
@@ -290,16 +296,25 @@ void DeviceSettings::update()
     }
 }
 
+int DeviceSettings::firstRowOnPage() const
+{
+    return (row_ / VisibleRows) * VisibleRows;
+}
+
+int DeviceSettings::endOfPage(int first)
+{
+    return std::min(first + VisibleRows, int(RowCount));
+}
+
 bool DeviceSettings::handleKey(char key)
 {
     if (key == Keypad::Delete) {
         return save();
     }
     if (key == 'q' || key == 'p') {
-        const int next = std::max(0, std::min(RowCount - VisibleRows, firstRow_ + (key == 'q' ? -1 : 1)));
-        if (next != firstRow_) {
-            firstRow_ = next;
-            row_ = static_cast<Row>(std::max(firstRow_, std::min<int>(row_, firstRow_ + VisibleRows - 1)));
+        const int next = firstRowOnPage() + (key == 'q' ? -VisibleRows : VisibleRows);
+        if (next >= 0 && next < RowCount) {
+            row_ = static_cast<Row>(constrain(int(row_), next, endOfPage(next) - 1));
             redraw_ = true;
         }
         return false;
@@ -308,7 +323,6 @@ bool DeviceSettings::handleKey(char key)
         const int next = row_ + (key == 'w' ? -1 : 1);
         if (next >= 0 && next < RowCount) {
             row_ = static_cast<Row>(next);
-            firstRow_ = std::max(next - VisibleRows + 1, std::min(firstRow_, next));
             playFeedback();
             redraw_ = true;
         }
@@ -388,12 +402,14 @@ bool DeviceSettings::handleTap(int x, int y)
     if (Previous.contains(x, y) || Next.contains(x, y)) {
         return handleKey(Previous.contains(x, y) ? 'q' : 'p');
     }
-    for (int slot = 0; slot < VisibleRows; ++slot) {
-        const Ui::Rect row = settingsRow(slot);
+    const int first = firstRowOnPage();
+    const int end = endOfPage(first);
+    for (int i = first; i < end; ++i) {
+        const Ui::Rect row = settingsRow(i - first);
         if (!row.contains(x, y)) {
             continue;
         }
-        row_ = static_cast<Row>(firstRow_ + slot);
+        row_ = static_cast<Row>(i);
         redraw_ = true;
         if (subpageSelected()) {
             return true;
@@ -436,9 +452,10 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
     };
 
     display.setTextSize(1);
-    for (int slot = 0; slot < VisibleRows; ++slot) {
-        const int i = firstRow_ + slot;
-        const Ui::Rect row = settingsRow(slot);
+    const int first = firstRowOnPage();
+    const int end = endOfPage(first);
+    for (int i = first; i < end; ++i) {
+        const Ui::Rect row = settingsRow(i - first);
         display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
         if (row_ == i) {
             display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
@@ -455,14 +472,14 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
             Ui::button(display, {row.x + 121, row.y + 2, 92, row.height - 4}, values[i].c_str());
         }
     }
-    if (firstRow_ > 0) {
+    if (first > 0) {
         Ui::button(display, Previous, "Q Prev");
     }
-    if (firstRow_ + VisibleRows < RowCount) {
+    if (end < RowCount) {
         Ui::button(display, Next, "P Next");
     }
     char position[18];
-    snprintf(position, sizeof(position), "%d-%d / %d", firstRow_ + 1, firstRow_ + VisibleRows, RowCount);
+    snprintf(position, sizeof(position), "%d-%d / %d", first + 1, end, RowCount);
     display.setCursor((display.width() - 6 * static_cast<int>(strlen(position))) / 2, 250);
     display.print(position);
     display.setCursor(Left, 275);
@@ -472,6 +489,12 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
     display.print("W/S Move  A/D Adjust");
     display.setCursor(Left, 307);
     display.print("Enter Change  H/Del Save & Home");
+}
+
+void DeviceSettings::printPage() const
+{
+    const int first = firstRowOnPage();
+    Serial.printf("Settings | Page: %d-%d/%d | Selected: %d\n", first + 1, endOfPage(first), RowCount, row_ + 1);
 }
 
 void DeviceSettings::printStatus() const

@@ -9,6 +9,7 @@ class DeviceSettings {
 public:
     void begin();
     void open(bool keepSelection = false);
+    void powerDown();
     void setLightsSuspended(bool suspended);
     void toggleLightPreview();
     void toggleLightHold();
@@ -34,6 +35,7 @@ public:
     bool takeRedraw();
     void draw(Adafruit_GFX& display) const;
     void printStatus() const;
+    void printPage() const;
 
 private:
     enum class LightOverride : uint8_t { None, Timed, Held };
@@ -57,6 +59,8 @@ private:
     void setVibrations(bool enabled);
     void playFeedback();
     bool playEffect(uint8_t waveform, bool test);
+    int firstRowOnPage() const;
+    static int endOfPage(int first);
 
     Values values_{};
     Values saved_{};
@@ -65,7 +69,6 @@ private:
     LightOverride lightOverride_ = LightOverride::None;
     uint32_t lightPreviewStarted_ = 0;
     Row row_ = DisplayLight;
-    int firstRow_ = 0;
     const char* notice_ = "";
     Adafruit_DRV2605 motor_;
     bool motorReady_ = false;

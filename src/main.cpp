@@ -11,6 +11,7 @@
 #include <soc/usb_serial_jtag_struct.h>
 #include <soc/rtc_cntl_reg.h>
 
+#include "audio_codec.h"
 #include "audio_menu.h"
 #include "board_io.h"
 #include "board_pins.h"
@@ -62,9 +63,11 @@ WebReader webReader;
 NetworkDiagnostics networkDiagnostics;
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
                     Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
-                    ManualClock, NetworkDiagnostics, Locked };
+                    ManualClock, NetworkDiagnostics, PowerOff, Locked };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
+enum class PowerOffChoice { Cancel, Confirm, Shutdown };
 Screen screen = Screen::Home;
+PowerOffChoice powerOffChoice = PowerOffChoice::Cancel;
 int selectedApp = 0;
 bool fullRedraw = true;
 bool redraw = true;
@@ -82,11 +85,13 @@ constexpr int HomeValueTextSize = 3;
 constexpr int LockClockTop = 48;
 constexpr int LockClockHeight = 80;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.27.00";
+constexpr char FirmwareVersion[] = "v00.29.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
 constexpr Ui::Rect RefreshButton{12, 246, 104, 34};
 constexpr Ui::Rect NetworkTestsButton{124, 246, 104, 34};
+constexpr Ui::Rect PowerOffCancel{12, 229, 104, 36};
+constexpr Ui::Rect PowerOffConfirm{124, 229, 104, 36};
 using Home::AppCount;
 constexpr int VisibleApps = 3;
 constexpr int LastAppPage = ((AppCount - 1) / VisibleApps) * VisibleApps;
@@ -125,7 +130,7 @@ struct LockSleepStatus {
     uint32_t rejectCause = 0;
     int64_t sleptUs = 0;
     esp_err_t error = ESP_OK;
-    bool wokeOnW = false;
+    bool unlockedFromSleep = false;
     bool powerSaving = false;
     bool wifiPaused = false;
     bool gpsPaused = false;
@@ -236,6 +241,19 @@ bool probeModem()
     return false;
 }
 
+void cutModemSupply()
+{
+    if (!BoardIO::setExpanderOutput(Board::ModemPower, false)) {
+        Serial.println("Modem | Supply control failed");
+        return;
+    }
+    modemRailEnabled = false;
+    Serial1.end();
+    pinMode(Board::ModemRx, INPUT);
+    pinMode(Board::ModemTx, INPUT);
+    Serial.println("Modem | Supply disabled");
+}
+
 void shutdownModem()
 {
     const AtReply shutdown = queryModem("AT+CPOF", 9000, nullptr, true);
@@ -256,15 +274,7 @@ void shutdownModem()
         Serial.println("Modem | Shutdown confirmation unavailable");
         return;
     }
-    if (!BoardIO::writeExpanderPin(Board::ModemPower, false)) {
-        Serial.println("Modem | Supply control failed");
-        return;
-    }
-    modemRailEnabled = false;
-    Serial1.end();
-    pinMode(Board::ModemRx, INPUT);
-    pinMode(Board::ModemTx, INPUT);
-    Serial.println("Modem | Supply disabled");
+    cutModemSupply();
 }
 
 const char* lteRegistration(int code)
@@ -458,6 +468,7 @@ const char* screenName(Screen page)
     case Screen::About: return "About";
     case Screen::TileOrder: return "Tile order";
     case Screen::Web: return "Web";
+    case Screen::PowerOff: return "Power off";
     case Screen::Locked: return "Locked";
     }
     return "";
@@ -477,6 +488,7 @@ Screen appScreen(Home::App app)
     case Home::App::Contacts: return Screen::Contacts;
     case Home::App::About: return Screen::About;
     case Home::App::Web: return Screen::Web;
+    case Home::App::PowerOff: return Screen::PowerOff;
     }
     return Screen::Home;
 }
@@ -703,6 +715,11 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawFastHLine(x - 12, y, 25, GxEPD_BLACK);
         display.drawRoundRect(x - 5, y - 12, 11, 25, 5, GxEPD_BLACK);
         break;
+    case Screen::PowerOff:
+        display.drawCircle(x, y + 2, 13, GxEPD_BLACK);
+        display.fillRect(x - 4, y - 14, 9, 8, GxEPD_WHITE);
+        display.drawFastVLine(x, y - 15, 16, GxEPD_BLACK);
+        break;
     case Screen::Home:
     case Screen::NetworkDiagnostics:
     case Screen::Ntp:
@@ -878,6 +895,27 @@ void drawDiagnostics()
     drawLine(305, "R Run tests   C Network   H Home");
 }
 
+void drawPowerOff()
+{
+    if (powerOffChoice == PowerOffChoice::Shutdown) {
+        drawAppIcon(Screen::PowerOff, display.width() / 2, 107);
+        drawCenteredText(142, 2, "Powered off");
+        drawCenteredText(169, 1, "Press RESET to start again.");
+        return;
+    }
+
+    drawAppIcon(Screen::PowerOff, display.width() / 2, 90);
+    drawCenteredText(122, 2, "Power off?");
+    drawCenteredText(151, 1, "Device will enter deep sleep.");
+    drawCenteredText(166, 1, "Press RESET to start again.");
+    drawCenteredText(188, 1, "Unsaved recordings will be lost.");
+    Ui::button(display, PowerOffCancel, "Cancel");
+    Ui::button(display, PowerOffConfirm, "Power off");
+    const auto selected = powerOffChoice == PowerOffChoice::Cancel ? PowerOffCancel : PowerOffConfirm;
+    display.drawRoundRect(selected.x + 3, selected.y + 3, selected.width - 6, selected.height - 6, 2, GxEPD_BLACK);
+    drawCenteredText(303, 1, "A/D Select   Enter   Del Back");
+}
+
 void renderIfNeeded()
 {
     const bool locked = screen == Screen::Locked;
@@ -905,7 +943,7 @@ void renderIfNeeded()
     display.firstPage();
     do {
         display.fillScreen(GxEPD_WHITE);
-        if (drawScreenHeader) {
+        if (drawScreenHeader && powerOffChoice != PowerOffChoice::Shutdown) {
             drawHeader();
         }
         if (drawScreenBody) {
@@ -931,6 +969,7 @@ void renderIfNeeded()
                 homeLayout.draw(display, [](Home::App app) { return screenName(appScreen(app)); });
                 break;
             case Screen::Web: webReader.draw(display); break;
+            case Screen::PowerOff: drawPowerOff(); break;
             case Screen::Locked:
                 drawLockClock();
                 drawLockWeather();
@@ -1008,6 +1047,17 @@ void refreshDiagnostics()
     }
 }
 
+void detachUsbSerial()
+{
+    if (!usbDetached) {
+        // Signal a clean disconnect before the USB Serial/JTAG clocks stop.
+        usbPinConfig = USB_SERIAL_JTAG.conf0.val;
+        USB_SERIAL_JTAG.conf0.val =
+            (usbPinConfig | USB_SERIAL_JTAG_PAD_PULL_OVERRIDE) & ~USB_SERIAL_JTAG_DP_PULLUP;
+        usbDetached = true;
+    }
+}
+
 void restoreUsbSerial()
 {
     if (usbDetached) {
@@ -1018,11 +1068,11 @@ void restoreUsbSerial()
 
 void printLockSleepStatus()
 {
-    Serial.printf("Lock sleep | Timer: %lu | Keypad: %lu | Slept: %llu ms | W wake: %s | Error: %s\n",
+    Serial.printf("Lock sleep | Timer: %lu | Keypad: %lu | Slept: %llu ms | U wake: %s | Error: %s\n",
                   static_cast<unsigned long>(lockSleep.timerWakes),
                   static_cast<unsigned long>(lockSleep.keypadWakes),
                   static_cast<unsigned long long>(lockSleep.sleptUs / 1000),
-                  lockSleep.wokeOnW ? "yes" : "no", esp_err_to_name(lockSleep.error));
+                  lockSleep.unlockedFromSleep ? "yes" : "no", esp_err_to_name(lockSleep.error));
     const int interrupt = keypadReady ? keypad.readRegister(TCA8418_REG_INT_STAT) : 0;
     Serial.printf("Keypad wake | Armed: %s | INT: %s (status 0x%02x) | Sleep rejected: %lu | Cause: 0x%lx\n",
                   keypadWakeReady ? "yes" : "no",
@@ -1068,14 +1118,7 @@ void sleepWhileLocked()
     const uint64_t untilClockUpdate = (60 - displayedClock.second) * 1000000ULL;
     esp_err_t result = esp_sleep_enable_timer_wakeup(untilClockUpdate);
     if (result == ESP_OK) {
-        if (!usbDetached) {
-            // The USB Serial/JTAG clocks stop while asleep. Signal a clean
-            // disconnect so the host can enumerate again after unlocking.
-            usbPinConfig = USB_SERIAL_JTAG.conf0.val;
-            USB_SERIAL_JTAG.conf0.val =
-                (usbPinConfig | USB_SERIAL_JTAG_PAD_PULL_OVERRIDE) & ~USB_SERIAL_JTAG_DP_PULLUP;
-            usbDetached = true;
-        }
+        detachUsbSerial();
         const int64_t started = esp_timer_get_time();
         rtc_gpio_pullup_en(KeypadWakePin);
         rtc_gpio_pulldown_dis(KeypadWakePin);
@@ -1110,6 +1153,37 @@ void sleepWhileLocked()
         wifi.resumeAfterSleep();
         updateStatusBar();
     }
+}
+
+[[noreturn]] void powerOff()
+{
+    // Settings have been saved and apps closed on return to Home.
+    audio.close();
+    audio.updateStorage();
+    AudioCodec::stop();
+    CardRecordings::unmount();
+    MeshRadio::setSuspended(true);
+    if (settings.gpsEnabled()) Gps::suspend();
+    if (modemRailEnabled) {
+        shutdownModem();
+        // Cut power even if an unresponsive modem could not acknowledge shutdown.
+        if (modemRailEnabled) cutModemSupply();
+    }
+    wifi.suspendForSleep();
+    settings.powerDown();
+
+    fullRedraw = redraw = true;
+    renderIfNeeded();
+    display.hibernate();
+
+    // Remove the timer and keypad wake sources used by the lock screen.
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    esp_sleep_pd_config(ESP_PD_DOMAIN_CPU, ESP_PD_OPTION_AUTO);
+    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_AUTO);
+    Serial.println("Power off | Entering deep sleep");
+    Serial.flush();
+    detachUsbSerial();
+    esp_deep_sleep_start();
 }
 
 void showScreen(Screen next, InputSource source)
@@ -1158,6 +1232,8 @@ void showScreen(Screen next, InputSource source)
         webReader.open();
     } else if (next == Screen::NetworkDiagnostics) {
         networkDiagnostics.open();
+    } else if (next == Screen::PowerOff) {
+        powerOffChoice = PowerOffChoice::Cancel;
     } else if (isMeshScreen(next)) {
         meshMenu.open(next == Screen::MeshSettings);
     } else if (next == Screen::Contacts) {
@@ -1244,6 +1320,7 @@ void browseApps(int direction)
 void handleKey(Keypad::Key key, InputSource source)
 {
     const char ch = key.normal;
+    if (powerOffChoice == PowerOffChoice::Shutdown) return;
     if (!editingText()) {
         if (ch == 'l' && source == InputSource::Keyboard && spaceHeld) {
             settings.toggleLightHold();
@@ -1255,15 +1332,26 @@ void handleKey(Keypad::Key key, InputSource source)
         }
     }
     if (screen == Screen::Locked) {
-        if (ch == 'w') {
-            lockSleep.wokeOnW = source == InputSource::Keyboard &&
-                                 pendingWakeCause == ESP_SLEEP_WAKEUP_EXT0;
+        if (ch == Keypad::Unlock) {
+            lockSleep.unlockedFromSleep = source == InputSource::Keyboard &&
+                                          pendingWakeCause == ESP_SLEEP_WAKEUP_EXT0;
             showScreen(Screen::Home, source);
         }
         return;
     }
     if (ch == 'h' && !editingText()) {
         showScreen(Screen::Home, source);
+        return;
+    }
+    if (screen == Screen::PowerOff) {
+        if (ch == 'a' || ch == 'd') {
+            powerOffChoice = ch == 'a' ? PowerOffChoice::Cancel : PowerOffChoice::Confirm;
+            redraw = true;
+        } else if (ch == Keypad::Enter && powerOffChoice == PowerOffChoice::Confirm) {
+            powerOffChoice = PowerOffChoice::Shutdown;
+        } else if (ch == Keypad::Enter || ch == Keypad::Delete || ch == 27) {
+            showScreen(Screen::Home, source);
+        }
         return;
     }
     if (screen == Screen::Ntp) {
@@ -1435,7 +1523,7 @@ void handleBezelBack()
 void handleTouch()
 {
     const TouchInput::Events touch = TouchInput::read();
-    if (screen == Screen::Locked) {
+    if (screen == Screen::Locked || powerOffChoice == PowerOffChoice::Shutdown) {
         return;
     }
     if (touch.buttons) {
@@ -1509,6 +1597,10 @@ void handleTouch()
             showScreen(Screen::Home, InputSource::Touch);
         }
         break;
+    case Screen::PowerOff:
+        if (PowerOffCancel.contains(touch.x, touch.y)) showScreen(Screen::Home, InputSource::Touch);
+        if (PowerOffConfirm.contains(touch.x, touch.y)) powerOffChoice = PowerOffChoice::Shutdown;
+        break;
     case Screen::AudioSettings:
     case Screen::Recorder:
     case Screen::Radio:
@@ -1572,7 +1664,7 @@ void pollInputs()
         }
     }
     pendingWakeCause = ESP_SLEEP_WAKEUP_UNDEFINED;
-    while (Serial.available()) {
+    while (powerOffChoice != PowerOffChoice::Shutdown && Serial.available()) {
         const int raw = Serial.read();
         const int ch = tolower(raw);
         if (screen == Screen::Calculator) {
@@ -1595,6 +1687,8 @@ void pollInputs()
                 const char key = ch == 127 ? Keypad::Delete : static_cast<char>(meshMenu.editing() ? raw : ch);
                 handleKey({key, key, key}, InputSource::Usb);
             }
+        } else if (screen == Screen::PowerOff) {
+            if (ch > 0) handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
         } else if (screen == Screen::NetworkDiagnostics || (screen == Screen::Diagnostics && ch == 'c')) {
             if (ch > 0) {
                 const char key = ch == 127 ? Keypad::Delete : static_cast<char>(networkDiagnostics.editing() ? raw : ch);
@@ -1625,6 +1719,12 @@ void pollInputs()
             } else if (ch > 0) {
                 handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
             }
+        } else if (screen == Screen::Settings && (ch == 'q' || ch == 'p' || ch == '?')) {
+            if (ch == '?') {
+                settings.printPage();
+            } else {
+                handleKey({static_cast<char>(ch), 0, 0}, InputSource::Usb);
+            }
         } else if (ch == 'p' && screen != Screen::Recorder) {
             settings.printStatus();
         } else if (ch == 'z') {
@@ -1637,8 +1737,8 @@ void pollInputs()
         } else if (ch == ' ' && !editingText()) {
             handleKey({' ', 0, 0}, InputSource::Usb);
         } else if (screen == Screen::Locked) {
-            if (ch == 'w') {
-                handleKey({'w', 0, 0}, InputSource::Usb);
+            if (ch == Keypad::Unlock) {
+                handleKey({Keypad::Unlock, 0, 0}, InputSource::Usb);
             } else if (ch == 'i') {
                 wifi.printStatus();
             } else if (ch == 'n') {
@@ -1757,6 +1857,7 @@ void loop()
     settings.update();
     pollInputs();
     handleTouch();
+    if (powerOffChoice == PowerOffChoice::Shutdown) powerOff();
     weatherMenu.update();
     webReader.update();
     networkDiagnostics.update();

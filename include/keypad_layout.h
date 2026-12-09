@@ -9,6 +9,7 @@ constexpr char Sym = '\x03';
 constexpr char Mic = '\x04';
 constexpr char Enter = '\n';
 constexpr char Delete = '\b';
+constexpr char Unlock = 'u';
 
 struct Key {
     char normal;

@@ -53,15 +53,20 @@ bool writeAll(int fd, const uint8_t* data, size_t bytes)
 namespace CardRecordings {
 bool mount(bool remount)
 {
-    if (remount && ready) {
-        SD.end();
-        ready = false;
-    }
+    if (remount) unmount();
     if (!ready) {
         // The SD library inherits the already-configured shared SPI bus.
         ready = SD.begin(Board::SdCs, SPI, SdClockHz, MountPath, 4, false);
     }
     return ready;
+}
+
+void unmount()
+{
+    if (ready) {
+        SD.end();
+        ready = false;
+    }
 }
 
 bool mounted()

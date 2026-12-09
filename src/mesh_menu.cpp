@@ -557,7 +557,7 @@ void MeshMenu::drawLock(Adafruit_GFX& display, bool saving)
                        saving ? "paused" : MeshRadio::status());
         line(display, 12, 291, "Space+L Hold lights");
     }
-    line(display, 12, 308, "W Unlock    Space Lights");
+    line(display, 12, 308, "U Unlock    Space Lights");
     if (saving && latest) {
         line(display, 168, 308, "Power saver", 12);
     }
