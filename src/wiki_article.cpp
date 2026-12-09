@@ -2,39 +2,19 @@
 
 #include <Arduino.h>
 #include <cJSON.h>
-#include <esp_http_client.h>
 #include <memory>
-#include <strings.h>
 
+#include "reader_http.h"
 #include "reader_pages.h"
-
-extern "C" esp_err_t esp_crt_bundle_attach(void* config);
 
 namespace {
 constexpr size_t MaxBody = 8 * 1024;
-constexpr uint32_t RequestTimeoutMs = 8000;
 constexpr int MaxJsonDepth = 12;
 constexpr char ArticleEndpoint[] = "/w/api.php?action=query&prop=extracts%7Clinks&exintro=1&explaintext=1"
                                    "&exchars=1200&plnamespace=0&pllimit=6&format=json&formatversion=2&redirects=1&titles=";
 constexpr char SearchEndpoint[] = "/w/api.php?action=query&list=prefixsearch&psnamespace=0&pslimit=6"
                                   "&format=json&formatversion=2&pssearch=";
-constexpr char Agent[] = "T-Deck-MAXed/0.25.00 (https://github.com/bezverec/t-deck-maxed)";
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
-
-struct Response {
-    Response(const std::atomic<bool>& cancel, uint32_t start, char* buffer)
-        : cancelled(cancel), started(start), body(buffer) {}
-
-    const std::atomic<bool>& cancelled;
-    const uint32_t started;
-    char* body;
-    size_t length = 0;
-    bool json = false;
-    bool encoded = false;
-    bool overflow = false;
-
-    bool expired() const { return millis() - started >= RequestTimeoutMs; }
-};
 
 bool validTitle(const char* title)
 {
@@ -63,32 +43,6 @@ void encodeTitle(const char* title, char* out)
         }
     }
     *out = '\0';
-}
-
-esp_err_t collect(esp_http_client_event_t* event)
-{
-    auto& response = *static_cast<Response*>(event->user_data);
-    if (response.cancelled.load() || response.expired()) {
-        return ESP_FAIL;
-    }
-    if (event->event_id == HTTP_EVENT_ON_HEADER) {
-        if (strcasecmp(event->header_key, "Content-Type") == 0) {
-            constexpr char JsonType[] = "application/json";
-            response.json = strncasecmp(event->header_value, JsonType, sizeof(JsonType) - 1) == 0 &&
-                            strchr("; \t", event->header_value[sizeof(JsonType) - 1]);
-        } else if (strcasecmp(event->header_key, "Content-Encoding") == 0) {
-            response.encoded |= strcasecmp(event->header_value, "identity") != 0;
-        }
-    } else if (event->event_id == HTTP_EVENT_ON_DATA) {
-        const size_t count = event->data_len;
-        if (count > MaxBody - response.length) {
-            response.overflow = true;
-            return ESP_FAIL;
-        }
-        memcpy(response.body + response.length, event->data, count);
-        response.length += count;
-    }
-    return ESP_OK;
 }
 
 bool limitedDepth(const char* text, size_t length)
@@ -166,47 +120,11 @@ const char* requestJson(const char* endpoint, const char* value, const std::atom
     static_assert(sizeof(SearchEndpoint) <= sizeof(ArticleEndpoint), "Increase the HTTP URL buffer");
     char url[sizeof(Wiki::Host) + sizeof(ArticleEndpoint) + sizeof(encoded) + 10];
     snprintf(url, sizeof(url), "https://%s%s%s", Wiki::Host, endpoint, encoded);
-    const std::unique_ptr<char[]> body(new (std::nothrow) char[MaxBody + 1]);
-    if (!body) return "Not enough memory for request.";
-
-    Response response{cancelled, millis(), body.get()};
-    esp_http_client_config_t config{};
-    config.url = url;
-    config.user_agent = Agent;
-    config.timeout_ms = RequestTimeoutMs;
-    config.is_async = true;
-    config.disable_auto_redirect = true;
-    config.max_authorization_retries = -1;
-    config.crt_bundle_attach = esp_crt_bundle_attach;
-    config.event_handler = collect;
-    config.user_data = &response;
-    const auto client = esp_http_client_init(&config);
-    if (!client) return "Could not start HTTPS request.";
-
-    esp_http_client_set_header(client, "Accept", "application/json");
-    esp_http_client_set_header(client, "Accept-Encoding", "identity");
-    esp_err_t result = ESP_FAIL;
-    while (!cancelled.load() && !response.expired() && !response.overflow) {
-        result = esp_http_client_perform(client);
-        if (result != ESP_ERR_HTTP_EAGAIN && result != ESP_ERR_HTTP_CONNECTING) break;
-        delay(10);
-    }
-    const int status = esp_http_client_get_status_code(client);
-    const bool complete = esp_http_client_is_complete_data_received(client);
-    esp_http_client_cleanup(client);
-
-    if (cancelled.load()) return "Request cancelled.";
-    if (response.expired()) return "Request timed out.";
-    if (response.overflow) return "Response is too large.";
-    if (status >= 300 && status < 400) return "Redirect blocked.";
-    if (result != ESP_OK || !complete || status != 200) {
-        Serial.printf("Web | HTTPS request failed | %s | HTTP %d\n", esp_err_to_name(result), status);
-        return "Could not load data over HTTPS.";
-    }
-    if (!response.json || response.encoded) return "Unsupported response.";
-    response.body[response.length] = '\0';
-    if (!limitedDepth(response.body, response.length)) return "Invalid response data.";
-    root.reset(cJSON_ParseWithLengthOpts(response.body, response.length + 1, nullptr, true));
+    ReaderHttp::Response response;
+    if (const auto error = ReaderHttp::get(url, "application/json", MaxBody, cancelled, response)) return error;
+    if (response.type != ReaderHttp::Type::Json) return "Unsupported response.";
+    if (!limitedDepth(response.body.get(), response.length)) return "Invalid response data.";
+    root.reset(cJSON_ParseWithLengthOpts(response.body.get(), response.length + 1, nullptr, true));
     return root ? nullptr : "Invalid response data.";
 }
 }

@@ -34,6 +34,7 @@
 #include "weather.h"
 #include "weather_menu.h"
 #include "web_reader.h"
+#include "network_diagnostics.h"
 #include "wifi_menu.h"
 
 namespace {
@@ -58,8 +59,10 @@ MeshMenu meshMenu;
 ContactsMenu contactsMenu;
 HomeLayout homeLayout;
 WebReader webReader;
+NetworkDiagnostics networkDiagnostics;
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
-                    Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web, ManualClock, Locked };
+                    Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
+                    ManualClock, NetworkDiagnostics, Locked };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 Screen screen = Screen::Home;
 int selectedApp = 0;
@@ -79,10 +82,11 @@ constexpr int HomeValueTextSize = 3;
 constexpr int LockClockTop = 48;
 constexpr int LockClockHeight = 80;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.25.00";
+constexpr char FirmwareVersion[] = "v00.27.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
-constexpr Ui::Rect RefreshButton{12, 246, 216, 34};
+constexpr Ui::Rect RefreshButton{12, 246, 104, 34};
+constexpr Ui::Rect NetworkTestsButton{124, 246, 104, 34};
 using Home::AppCount;
 constexpr int VisibleApps = 3;
 constexpr int LastAppPage = ((AppCount - 1) / VisibleApps) * VisibleApps;
@@ -438,6 +442,7 @@ const char* screenName(Screen page)
     case Screen::Home: return "Home";
     case Screen::Wifi: return "Wi-Fi";
     case Screen::Diagnostics: return "Diagnostics";
+    case Screen::NetworkDiagnostics: return "Network tests";
     case Screen::Settings: return "Settings";
     case Screen::Ntp: return "NTP servers";
     case Screen::ManualClock: return "Set date/time";
@@ -585,7 +590,8 @@ void drawHeader()
                               HomeButton.height, 3, GxEPD_BLACK);
         display.drawTriangle(15, 19, 23, 12, 31, 19, GxEPD_BLACK);
         display.drawRect(17, 19, 13, 9, GxEPD_BLACK);
-        const bool compact = screen == Screen::Diagnostics || screen == Screen::Ntp ||
+        const bool compact = screen == Screen::Diagnostics || screen == Screen::NetworkDiagnostics ||
+                             screen == Screen::Ntp ||
                              screen == Screen::WeatherPlace || screen == Screen::Radio ||
                              screen == Screen::AudioSettings || screen == Screen::MeshSettings ||
                              screen == Screen::Mesh;
@@ -698,6 +704,7 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawRoundRect(x - 5, y - 12, 11, 25, 5, GxEPD_BLACK);
         break;
     case Screen::Home:
+    case Screen::NetworkDiagnostics:
     case Screen::Ntp:
     case Screen::ManualClock:
     case Screen::WeatherPlace:
@@ -866,8 +873,9 @@ void drawDiagnostics()
     }
     drawLine(232, String("Time: ") + DeviceClock::sourceLabel(displayedClock.source));
     Ui::button(display, RefreshButton, "Run tests");
+    Ui::button(display, NetworkTestsButton, "Network");
     drawLine(287, CardRecordings::mounted() ? "microSD: Mounted" : "microSD: Card unavailable");
-    drawLine(305, "R Run tests   H Home");
+    drawLine(305, "R Run tests   C Network   H Home");
 }
 
 void renderIfNeeded()
@@ -905,6 +913,7 @@ void renderIfNeeded()
             case Screen::Home: drawHome(); break;
             case Screen::Wifi: wifi.draw(display); break;
             case Screen::Diagnostics: drawDiagnostics(); break;
+            case Screen::NetworkDiagnostics: networkDiagnostics.draw(display); break;
             case Screen::Settings: settings.draw(display); break;
             case Screen::Ntp: ntpMenu.draw(display); break;
             case Screen::ManualClock: manualClockMenu.draw(display); break;
@@ -1125,6 +1134,9 @@ void showScreen(Screen next, InputSource source)
     if (screen == Screen::Web) {
         webReader.close();
     }
+    if (screen == Screen::NetworkDiagnostics) {
+        networkDiagnostics.close();
+    }
     if (next == Screen::Settings) {
         settings.open(screen == Screen::Ntp || screen == Screen::WeatherPlace ||
                       screen == Screen::AudioSettings || screen == Screen::MeshSettings ||
@@ -1144,6 +1156,8 @@ void showScreen(Screen next, InputSource source)
         files.open();
     } else if (next == Screen::Web) {
         webReader.open();
+    } else if (next == Screen::NetworkDiagnostics) {
+        networkDiagnostics.open();
     } else if (isMeshScreen(next)) {
         meshMenu.open(next == Screen::MeshSettings);
     } else if (next == Screen::Contacts) {
@@ -1190,6 +1204,7 @@ bool editingText()
            (screen == Screen::Ntp && ntpMenu.editing()) ||
            (screen == Screen::WeatherPlace && weatherMenu.editing()) ||
            (screen == Screen::Web && webReader.editing()) ||
+           (screen == Screen::NetworkDiagnostics && networkDiagnostics.editing()) ||
            (isMeshScreen(screen) && meshMenu.editing()) ||
            (screen == Screen::Contacts && contactsMenu.editing());
 }
@@ -1276,8 +1291,16 @@ void handleKey(Keypad::Key key, InputSource source)
         return;
     }
     if (screen == Screen::Web) {
-        if (webReader.handleKey(ch)) {
+        const bool back = source == InputSource::Keyboard ? webReader.handleKeyboard(key, heldShiftKeys != 0) :
+                                                            webReader.handleKey(ch);
+        if (back) {
             showScreen(Screen::Home, source);
+        }
+        return;
+    }
+    if (screen == Screen::NetworkDiagnostics) {
+        if (networkDiagnostics.handleKey(key, source == InputSource::Keyboard, heldShiftKeys != 0)) {
+            showScreen(Screen::Diagnostics, source);
         }
         return;
     }
@@ -1362,6 +1385,8 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::Home, source);
         } else if (ch == 'r') {
             refreshDiagnostics();
+        } else if (ch == 'c') {
+            showScreen(Screen::NetworkDiagnostics, source);
         }
         return;
     }
@@ -1396,7 +1421,7 @@ void handleBezelBack()
     } else if (screen == Screen::Calculator) {
         showScreen(Screen::Home, source);
     } else if ((screen == Screen::Ntp || screen == Screen::WeatherPlace || screen == Screen::Web ||
-                screen == Screen::ManualClock) && editingText()) {
+                screen == Screen::ManualClock || screen == Screen::NetworkDiagnostics) && editingText()) {
         handleKey({27, 0, 0}, source);
     } else if (screen == Screen::Contacts && contactsMenu.editing()) {
         contactsMenu.handleKey(back, true);
@@ -1508,6 +1533,13 @@ void handleTouch()
     case Screen::Diagnostics:
         if (RefreshButton.contains(touch.x, touch.y)) {
             refreshDiagnostics();
+        } else if (NetworkTestsButton.contains(touch.x, touch.y)) {
+            showScreen(Screen::NetworkDiagnostics, InputSource::Touch);
+        }
+        break;
+    case Screen::NetworkDiagnostics:
+        if (networkDiagnostics.handleTap(touch.x, touch.y)) {
+            showScreen(Screen::Diagnostics, InputSource::Touch);
         }
         break;
     case Screen::Locked: break;
@@ -1562,6 +1594,11 @@ void pollInputs()
             } else if (ch > 0) {
                 const char key = ch == 127 ? Keypad::Delete : static_cast<char>(meshMenu.editing() ? raw : ch);
                 handleKey({key, key, key}, InputSource::Usb);
+            }
+        } else if (screen == Screen::NetworkDiagnostics || (screen == Screen::Diagnostics && ch == 'c')) {
+            if (ch > 0) {
+                const char key = ch == 127 ? Keypad::Delete : static_cast<char>(networkDiagnostics.editing() ? raw : ch);
+                handleKey({key, 0, 0}, InputSource::Usb);
             }
         } else if (screen == Screen::ManualClock || (screen == Screen::Ntp && ntpMenu.editing()) ||
             (screen == Screen::WeatherPlace && weatherMenu.editing()) ||
@@ -1722,6 +1759,7 @@ void loop()
     handleTouch();
     weatherMenu.update();
     webReader.update();
+    networkDiagnostics.update();
     const bool weatherChanged = Weather::update(screen != Screen::Locked && wifi.page() == WifiMenu::Page::Connected);
     if (weatherChanged) {
         if (screen == Screen::Home) {
@@ -1757,6 +1795,9 @@ void loop()
         redraw = true;
     }
     if (webReader.takeRedraw() && screen == Screen::Web) {
+        redraw = true;
+    }
+    if (networkDiagnostics.takeRedraw() && screen == Screen::NetworkDiagnostics) {
         redraw = true;
     }
     const uint32_t meshRevision = MeshRadio::revision();

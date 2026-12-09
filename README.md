@@ -74,11 +74,15 @@ Select an **EPUB** file in Files to read it offline. Use **Prev/Next** or **Q/P*
 
 ## Web reader experiment
 
-Open **Web** from Home or press **E** after Wi-Fi connects and the clock synchronizes. Tap an article, or use **W/S** and **Enter**. Read with **Prev/Next** or **Q/P**. Open **Links** with a tap, **L**, or **Enter**, then choose a related article. **Back** or **Del** returns to the previous view or restores the previous article at its original page. Back also cancels a download. The reader keeps up to three previous articles in memory.
+Open **Web** from Home or press **E** after Wi-Fi connects and the clock synchronizes. If NTP is blocked, set the date and time in Settings first. Tap an article, or use **W/S** and **Enter**. Read with **Prev/Next** or **Q/P**. Open **Links** with a tap, **L**, or **Enter**, then choose a related article. **Back** or **Del** returns to the previous view or restores the previous article at its original page. Back also cancels a download. The reader keeps up to three previous articles in memory.
 
 Tap **Find** or press **F** on the bookmark or results list. Type the start of an article title on the keyboard without accents and press **Enter** or tap **Find**. Use **Del** to erase a character and **Alt** to leave the editor. Choose one of up to six results. **Back** from a result article restores the results list. [MediaWiki Prefixsearch API](https://www.mediawiki.org/wiki/API:Prefixsearch)
 
-This prototype reads introductions and related titles from the Czech Wikipedia API. It displays the article title and source, using the built-in font without accents. It uses certificate-verified HTTPS, disables automatic redirects, and caps each JSON response at 8 KiB. USB serial **E** opens the reader from Home, and `?` reports its current page or list. [Czech Wikipedia](https://cs.wikipedia.org/) · [TextExtracts API](https://www.mediawiki.org/wiki/Extension:TextExtracts)
+The Wikipedia view reads introductions and related titles from the Czech Wikipedia API and caps each JSON response at 8 KiB. USB serial **E** opens the reader from Home, and `?` reports its current page or list. [Czech Wikipedia](https://cs.wikipedia.org/) · [TextExtracts API](https://www.mediawiki.org/wiki/Extension:TextExtracts)
+
+Tap **U URL** or press **U** on the bookmark or results list. Enter a full HTTPS address and tap **Open** or press **Enter**. Tap **Insert https://** to start with the prefix. Hold **Shift** for punctuation and numbers. **Sym** cycles through lowercase, uppercase, and extra symbols. **Del** erases a character and **Alt** goes back. Read with **Prev/Next** or **Q/P**.
+
+The approved hostnames are **example.com**, **www.iana.org**, and **www.rfc-editor.org**. Try the IANA help page for HTML or RFC 1149 for plain text. The reader displays the source and up to 8 KiB of extracted text in its built-in font, and caps the downloaded body at 32 KiB. It verifies TLS certificates and loads only the entered HTTPS address on port 443. Redirects are blocked, and images, styles, scripts, and linked pages are never fetched automatically. Addresses stay in RAM and are omitted from serial diagnostics. [IANA help page](https://www.iana.org/help/example-domains) · [RFC 1149](https://www.rfc-editor.org/rfc/rfc1149.txt)
 
 ## Internet Radio
 
@@ -128,6 +132,14 @@ Open Diagnostics from Home or press **D** from the Wi-Fi list or IP screen. Pres
 - **Wi-Fi status.** Send `i` over USB serial to see the current IPv4 address and whether the device connected manually or from a saved profile.
 - **Status bar.** Send `b` over USB serial to read the current bar values and identify the charger.
 
+### Network tests
+
+Open **Diagnostics → Network**, or press **C** from Diagnostics. Tap **P Ping gateway** or press **P** to send four ICMP echo requests to the default IPv4 gateway. The result shows replies, packet loss, and average round-trip time. Ping can run before the clock is set.
+
+Tap **U HTTPS headers** or press **U**. Enter a full HTTPS URL on a [Web reader host](#web-reader-experiment) and press **Enter** or tap **Send HEAD**. This sends a certificate-verified HEAD request like `curl -I`. The result shows the HTTP status, elapsed time, media type, and content length when provided. A redirect is reported as an HTTP status and stays unfollowed. The test fetches only headers. Set the date and time first when NTP is blocked.
+
+Use **Back** to cancel a running test. USB serial accepts the same shortcuts and prints results with the `Net |` prefix. It reports the approved HTTPS hostname without the entered path, query, or local gateway address.
+
 ## Build and flash
 
 Run these commands from the project directory with PlatformIO Core installed.
@@ -153,7 +165,7 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 4. Weather. The lock screen shows cached current conditions and a three-day forecast for a city found by name, a preset city, or GPS location. [Open-Meteo Forecast API](https://open-meteo.com/en/docs) · [Geocoding API](https://open-meteo.com/en/docs/geocoding-api)
 5. Internet radio. Audio streams four built-in Czech Radio stations over Wi-Fi using the shared volume and output controls.
 6. Games and experiments.
-   - Web reader. The prototype displays articles and links from Czech Wikipedia. Use the e-paper to assess page length and link navigation before expanding the set of sources.
+   - Web reader. The prototype displays articles and links from Czech Wikipedia and opens plain text and simple HTML from approved HTTPS hosts. Assess reading and navigation on the e-paper before expanding the set of sources.
    - E-books. Files opens DRM-free EPUB text offline using the same pagination as Web. Verify reading and page turns with a physical microSD card.
    - Doom. Portrait display testing is on hold after the initial e-paper experiment.
    - Snake. Build our own grid-based game for the thumb keyboard, with a paced mode and redraws limited to the changed cells where possible.

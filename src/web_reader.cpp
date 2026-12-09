@@ -16,6 +16,8 @@ constexpr Ui::Rect Previous{61, 267, 48, 30};
 constexpr Ui::Rect Next{116, 267, 48, 30};
 constexpr Ui::Rect Links{171, 267, 57, 30};
 constexpr Ui::Rect Find{171, 267, 57, 30};
+constexpr Ui::Rect Url{104, 267, 59, 30};
+constexpr Ui::Rect Https{12, 125, 216, 26};
 
 Ui::Rect itemRow(unsigned row)
 {
@@ -38,6 +40,7 @@ void WebReader::open()
     view_ = View::Bookmarks;
     historyCount_ = selected_ = 0;
     query_[0] = '\0';
+    address_.reset();
     notice_ = "";
     redraw_ = true;
 }
@@ -45,38 +48,57 @@ void WebReader::open()
 void WebReader::close()
 {
     if (running_) request_.cancelled.store(true);
+    address_.reset();
 }
 
 void WebReader::download(void* context)
 {
     auto& request = *static_cast<Request*>(context);
-    request.error = request.searching ? Wiki::search(request.title, request.cancelled, request.results) :
-                                       Wiki::fetch(request.title, request.cancelled, request.article);
+    switch (request.kind) {
+    case RequestKind::Article:
+        request.error = Wiki::fetch(request.title, request.cancelled, request.article);
+        break;
+    case RequestKind::Search:
+        request.error = Wiki::search(request.title, request.cancelled, request.results);
+        break;
+    case RequestKind::Page:
+        request.error = ReaderWeb::fetch(request.address, request.cancelled, request.page);
+        break;
+    }
     request.done.store(true);
     vTaskDelete(nullptr);
 }
 
-void WebReader::request(const char* title, bool search)
+void WebReader::request(const char* value, RequestKind kind)
 {
     redraw_ = true;
     if (running_) {
         notice_ = "Finishing previous request.";
         return;
     }
+    if (kind == RequestKind::Page) {
+        if (const auto error = ReaderWeb::parseAddress(value, request_.address)) {
+            notice_ = error;
+            Serial.printf("Web | URL rejected | %s\n", error);
+            return;
+        }
+    } else {
+        strlcpy(request_.title, value, sizeof(request_.title));
+    }
     if (WiFi.status() != WL_CONNECTED) {
         notice_ = "Connect to Wi-Fi to read.";
         return;
     }
     if (DeviceClock::reading().source == DeviceClock::Source::Unsynced) {
-        notice_ = "Wait for the clock to sync.";
+        notice_ = "Set date/time or sync the clock.";
         return;
     }
-    strlcpy(request_.title, title, sizeof(request_.title));
-    request_.searching = search;
+    request_.kind = kind;
     request_.cancelled.store(false);
     request_.done.store(false);
     running_ = xTaskCreate(download, "web-reader", 10240, &request_, 1, nullptr) == pdPASS;
-    notice_ = running_ ? (search ? "Searching..." : "Loading article...") : "Could not start request.";
+    notice_ = running_ ? (kind == RequestKind::Search ? "Searching..." : "Loading...") :
+                         "Could not start request.";
 }
 
 void WebReader::update()
@@ -87,9 +109,17 @@ void WebReader::update()
     redraw_ = true;
     if (request_.error) {
         notice_ = request_.error;
+        if (request_.kind == RequestKind::Page) Serial.printf("Web | Page refused | %s\n", notice_);
         return;
     }
-    if (request_.searching) {
+    if (request_.kind == RequestKind::Page) {
+        pages_.reset(request_.page.text);
+        view_ = View::Page;
+        notice_ = "";
+        Serial.printf("Web | Page ready | Host: %s | Pages: %u\n", request_.page.host, pages_.count());
+        return;
+    }
+    if (request_.kind == RequestKind::Search) {
         results_ = request_.results;
         view_ = View::Results;
         selected_ = 0;
@@ -120,15 +150,30 @@ void WebReader::startSearch()
     redraw_ = true;
 }
 
-void WebReader::searchKey(char key)
+void WebReader::startAddress()
 {
+    addressOrigin_ = view_;
+    view_ = View::Address;
+    address_.resetKeyboard();
+    notice_ = "";
+    redraw_ = true;
+}
+
+void WebReader::editorKey(char key)
+{
+    redraw_ = true;
+    if (view_ == View::Address) {
+        if (key == Keypad::Enter && !address_.overflowed()) {
+            request(address_.value(), RequestKind::Page);
+        } else if (address_.edit(key) || key == Keypad::Enter) {
+            notice_ = address_.overflowed() ? "Address is too long." : "";
+        }
+        return;
+    }
     const size_t length = strlen(query_);
     if (key == Keypad::Enter) {
-        if (query_[0]) {
-            request(query_, true);
-        } else {
-            notice_ = "Enter a title to search.";
-        }
+        if (length) request(query_, RequestKind::Search);
+        else notice_ = "Enter a title to search.";
     } else if (key == Keypad::Delete && length) {
         query_[length - 1] = '\0';
         notice_ = "";
@@ -138,7 +183,6 @@ void WebReader::searchKey(char key)
         query_[length + 1] = '\0';
         notice_ = "";
     }
-    redraw_ = true;
 }
 
 void WebReader::prepareArticle(unsigned page)
@@ -167,6 +211,12 @@ bool WebReader::back()
         notice_ = "Request cancelled.";
     } else if (view_ == View::Search) {
         view_ = searchOrigin_;
+        notice_ = "";
+    } else if (view_ == View::Page) {
+        view_ = View::Address;
+        notice_ = "";
+    } else if (view_ == View::Address) {
+        view_ = addressOrigin_;
         notice_ = "";
     } else if (view_ == View::Results) {
         view_ = View::Bookmarks;
@@ -208,23 +258,25 @@ bool WebReader::handleKey(char key)
 {
     if (editing()) {
         if (key == Keypad::Alt || key == 27) return back();
-        if (!running_ || request_.cancelled.load()) searchKey(key);
+        if (!running_ || request_.cancelled.load()) editorKey(key);
         return false;
     }
     if (key == Keypad::Delete) return back();
     if (running_ && !request_.cancelled.load()) return false;
-    if (view_ == View::Article) {
+    if (view_ == View::Article || view_ == View::Page) {
         if (key == 'q' && pages_.page() > 0) {
             pages_.goTo(pages_.page() - 1);
         } else if (key == 'p' && pages_.page() + 1 < pages_.count()) {
             pages_.goTo(pages_.page() + 1);
-        } else if (key == 'l' || key == Keypad::Enter) {
+        } else if (view_ == View::Article && (key == 'l' || key == Keypad::Enter)) {
             showLinks();
         } else {
             return false;
         }
     } else if (key == 'f' && (view_ == View::Bookmarks || view_ == View::Results)) {
         startSearch();
+    } else if (key == 'u' && (view_ == View::Bookmarks || view_ == View::Results)) {
+        startAddress();
     } else if (key == 'w' && selected_ > 0) {
         --selected_;
     } else if (key == 's' && selected_ + 1 < itemCount()) {
@@ -238,18 +290,32 @@ bool WebReader::handleKey(char key)
     return false;
 }
 
+bool WebReader::handleKeyboard(Keypad::Key key, bool shifted)
+{
+    if (view_ != View::Address || key.normal == Keypad::Alt) return handleKey(key.normal);
+    if (running_ && !request_.cancelled.load()) return false;
+    return handleKey(address_.keyboard(key, shifted));
+}
+
 bool WebReader::handleTap(int x, int y)
 {
     if (Back.contains(x, y)) return back();
     if (running_ && !request_.cancelled.load()) return false;
     if (editing()) {
-        if (Find.contains(x, y)) searchKey(Keypad::Enter);
-    } else if (view_ == View::Article) {
+        if (Find.contains(x, y)) editorKey(Keypad::Enter);
+        if (view_ == View::Address && !*address_.value() && Https.contains(x, y)) {
+            address_.insertPrefix();
+            notice_ = "";
+            redraw_ = true;
+        }
+    } else if (view_ == View::Article || view_ == View::Page) {
         if (Previous.contains(x, y)) return handleKey('q');
         if (Next.contains(x, y)) return handleKey('p');
         if (Links.contains(x, y)) return handleKey('l');
     } else if (Find.contains(x, y) && (view_ == View::Bookmarks || view_ == View::Results)) {
         startSearch();
+    } else if (Url.contains(x, y) && (view_ == View::Bookmarks || view_ == View::Results)) {
+        startAddress();
     } else {
         for (unsigned i = 0; i < itemCount(); ++i) {
             if (itemRow(i).contains(x, y)) {
@@ -266,10 +332,10 @@ void WebReader::draw(Adafruit_GFX& display) const
 {
     display.setTextSize(1);
     display.setCursor(12, 48);
-    display.print(Wiki::Host);
+    display.print(view_ == View::Page ? request_.page.host : view_ == View::Address ? "Web reader" : Wiki::Host);
     display.setCursor(12, 62);
-    if (view_ == View::Article) {
-        printTitle(display, article_.title, 34);
+    if (view_ == View::Article || view_ == View::Page) {
+        printTitle(display, view_ == View::Page ? request_.page.title : article_.title, 34);
         Reader::Pages::Lines lines;
         const unsigned count = pages_.read(lines);
         for (unsigned i = 0; i < count; ++i) {
@@ -282,16 +348,31 @@ void WebReader::draw(Adafruit_GFX& display) const
         display.print(position);
         if (pages_.page()) Ui::button(display, Previous, "Prev");
         if (pages_.page() + 1 < pages_.count()) Ui::button(display, Next, "Next");
-        if (article_.linkCount) Ui::button(display, Links, "Links");
+        if (view_ == View::Article && article_.linkCount) Ui::button(display, Links, "Links");
     } else if (editing()) {
-        display.print("Search by article title");
+        const bool url = view_ == View::Address;
+        display.print(url ? "Enter an HTTPS address" : "Search by article title");
         display.drawRect(12, 81, 216, 32, GxEPD_BLACK);
         display.setCursor(18, 93);
-        const size_t length = strlen(query_);
-        display.print(query_ + (length > 34 ? length - 34 : 0));
+        const char* value = url ? address_.value() : query_;
+        const size_t length = strlen(value);
+        display.print(value + (length > 34 ? length - 34 : 0));
+        if (url) {
+            if (!length) Ui::button(display, Https, "Insert https://");
+            display.setCursor(12, 162);
+            display.print("Shift: numbers and punctuation");
+            display.setCursor(12, 176);
+            display.print(address_.modeLabel());
+            display.setCursor(12, 200);
+            display.print("example.com");
+            display.setCursor(12, 214);
+            display.print("www.iana.org");
+            display.setCursor(12, 228);
+            display.print("www.rfc-editor.org");
+        }
         display.setCursor(12, 251);
         display.print(notice_);
-        if (!running_ || request_.cancelled.load()) Ui::button(display, Find, "Find");
+        if (!running_ || request_.cancelled.load()) Ui::button(display, Find, url ? "Open" : "Find");
     } else {
         display.print(view_ == View::Links ? "Related articles" :
                       view_ == View::Results ? "Search results" : "Choose an article");
@@ -305,12 +386,15 @@ void WebReader::draw(Adafruit_GFX& display) const
         display.setCursor(12, 251);
         display.print(notice_);
         if ((view_ == View::Bookmarks || view_ == View::Results) && (!running_ || request_.cancelled.load())) {
+            Ui::button(display, Url, "U URL");
             Ui::button(display, Find, "Find");
         }
     }
     Ui::button(display, Back, running_ && !request_.cancelled.load() ? "Cancel" : "Back");
     display.setCursor(12, 307);
     display.print(view_ == View::Article ? "Q/P Pages  Enter Links  Del Back" :
+                  view_ == View::Page ? "Q/P Pages  Del Back" :
+                  view_ == View::Address ? "Enter Open  Alt Back" :
                   editing() ? "Enter Search  Alt Back" : "W/S Select  Enter Open  Del Back");
 }
 
@@ -325,6 +409,9 @@ void WebReader::printStatus() const
 {
     if (view_ == View::Article) {
         Serial.printf("Web | Article | Page: %u/%u\n", pages_.page() + 1, pages_.count());
+    } else if (view_ == View::Page) {
+        Serial.printf("Web | Page | Host: %s | Page: %u/%u\n",
+                      request_.page.host, pages_.page() + 1, pages_.count());
     } else {
         Serial.printf("Web | %s | Items: %u | %s\n", view_ == View::Links ? "Links" :
                       view_ == View::Results ? "Results" : "Bookmarks",
