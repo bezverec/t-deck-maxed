@@ -366,7 +366,7 @@ bool DeviceSettings::handleTap(int x, int y)
         }
         row_ = static_cast<Row>(firstRow_ + slot);
         redraw_ = true;
-        if (row_ == NtpServers || row_ == WeatherPlace || row_ == AudioSettings || row_ == MeshSettings) {
+        if (subpageSelected()) {
             return true;
         }
         if (row_ == DisplayLight || row_ == KeyboardLight) {
@@ -387,7 +387,8 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
 {
     constexpr int Left = 12;
     const char* labels[] = {"Display light", "Keyboard light", "Vibrations", "Test vibration",
-                            "Time mode", "NTP servers", "Weather place", "Lock mode", "Audio", "LoRa"};
+                            "Time mode", "NTP servers", "Weather place", "Lock mode", "Audio", "LoRa",
+                            "Tile order"};
     const String values[] = {
         String(values_.display) + "%",
         String(values_.keyboard) + "%",
@@ -397,6 +398,7 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
         "Edit",
         "Choose",
         values_.powerSaving ? "Power saver" : "Normal",
+        "Open",
         "Open",
         "Open",
     };

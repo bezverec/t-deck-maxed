@@ -22,6 +22,7 @@
 #include "device_settings.h"
 #include "files_menu.h"
 #include "gps_status.h"
+#include "home_layout.h"
 #include "max_unicorn.h"
 #include "mesh_menu.h"
 #include "mesh_radio.h"
@@ -31,6 +32,7 @@
 #include "ui_layout.h"
 #include "weather.h"
 #include "weather_menu.h"
+#include "web_reader.h"
 #include "wifi_menu.h"
 
 namespace {
@@ -52,8 +54,10 @@ FilesMenu files(audio);
 Calculator calculator;
 MeshMenu meshMenu;
 ContactsMenu contactsMenu;
+HomeLayout homeLayout;
+WebReader webReader;
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
-                    Files, Calculator, Mesh, MeshSettings, Contacts, About, Locked };
+                    Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web, Locked };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 Screen screen = Screen::Home;
 int selectedApp = 0;
@@ -74,14 +78,11 @@ constexpr int HomeValueTextSize = 3;
 constexpr int LockClockTop = 48;
 constexpr int LockClockHeight = 80;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.20.00";
+constexpr char FirmwareVersion[] = "v00.22.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
 constexpr Ui::Rect RefreshButton{12, 246, 216, 34};
-constexpr Screen Apps[] = {Screen::Wifi, Screen::Settings, Screen::Diagnostics, Screen::Radio,
-                           Screen::Recorder, Screen::Files, Screen::Calculator, Screen::Mesh, Screen::Contacts,
-                           Screen::About};
-constexpr int AppCount = sizeof(Apps) / sizeof(Apps[0]);
+using Home::AppCount;
 constexpr int VisibleApps = 3;
 constexpr Ui::Rect PreviousApps{12, 216, 66, 31};
 constexpr Ui::Rect NextApps{162, 216, 66, 31};
@@ -447,9 +448,29 @@ const char* screenName(Screen page)
     case Screen::MeshSettings: return "LoRa settings";
     case Screen::Contacts: return "Contacts";
     case Screen::About: return "About";
+    case Screen::TileOrder: return "Tile order";
+    case Screen::Web: return "Web";
     case Screen::Locked: return "Locked";
     }
     return "";
+}
+
+Screen appScreen(Home::App app)
+{
+    switch (app) {
+    case Home::App::Wifi: return Screen::Wifi;
+    case Home::App::Settings: return Screen::Settings;
+    case Home::App::Diagnostics: return Screen::Diagnostics;
+    case Home::App::Radio: return Screen::Radio;
+    case Home::App::Recorder: return Screen::Recorder;
+    case Home::App::Files: return Screen::Files;
+    case Home::App::Calculator: return Screen::Calculator;
+    case Home::App::Mesh: return Screen::Mesh;
+    case Home::App::Contacts: return Screen::Contacts;
+    case Home::App::About: return Screen::About;
+    case Home::App::Web: return Screen::Web;
+    }
+    return Screen::Home;
 }
 
 bool isAudioScreen(Screen page)
@@ -658,11 +679,17 @@ void drawAppIcon(Screen app, int x, int y)
         display.fillCircle(x, y - 6, 1, GxEPD_BLACK);
         display.fillRect(x - 1, y - 1, 3, 8, GxEPD_BLACK);
         break;
+    case Screen::Web:
+        display.drawCircle(x, y, 13, GxEPD_BLACK);
+        display.drawFastHLine(x - 12, y, 25, GxEPD_BLACK);
+        display.drawRoundRect(x - 5, y - 12, 11, 25, 5, GxEPD_BLACK);
+        break;
     case Screen::Home:
     case Screen::Ntp:
     case Screen::WeatherPlace:
     case Screen::AudioSettings:
     case Screen::MeshSettings:
+    case Screen::TileOrder:
     case Screen::Locked:
         break;
     }
@@ -767,16 +794,17 @@ void drawHome()
             display.drawRoundRect(card.x + 3, card.y + 3, card.width - 6, card.height - 6,
                                   3, GxEPD_BLACK);
         }
-        drawAppIcon(Apps[i], card.x + 27, card.y + card.height / 2);
+        const Screen app = appScreen(homeLayout.appAt(i));
+        drawAppIcon(app, card.x + 27, card.y + card.height / 2);
         display.setTextSize(2);
-        if (Apps[i] == Screen::Radio) {
+        if (app == Screen::Radio) {
             display.setCursor(card.x + 53, card.y + 6);
             display.print("Internet");
             display.setCursor(card.x + 53, card.y + 24);
             display.print("Radio");
         } else {
             display.setCursor(card.x + 53, card.y + (card.height - 16) / 2);
-            display.print(screenName(Apps[i]));
+            display.print(screenName(app));
         }
     }
     if (firstApp > 0) {
@@ -874,6 +902,10 @@ void renderIfNeeded()
             case Screen::MeshSettings: meshMenu.draw(display); break;
             case Screen::Contacts: contactsMenu.draw(display); break;
             case Screen::About: drawBrand(61); break;
+            case Screen::TileOrder:
+                homeLayout.draw(display, [](Home::App app) { return screenName(appScreen(app)); });
+                break;
+            case Screen::Web: webReader.draw(display); break;
             case Screen::Locked:
                 drawLockClock();
                 drawLockWeather();
@@ -1074,18 +1106,26 @@ void showScreen(Screen next, InputSource source)
     if (screen == Screen::WeatherPlace) {
         weatherMenu.close();
     }
+    if (screen == Screen::Web) {
+        webReader.close();
+    }
     if (next == Screen::Settings) {
         settings.open(screen == Screen::Ntp || screen == Screen::WeatherPlace ||
-                      screen == Screen::AudioSettings || screen == Screen::MeshSettings);
+                      screen == Screen::AudioSettings || screen == Screen::MeshSettings ||
+                      screen == Screen::TileOrder);
     } else if (next == Screen::Ntp) {
         ntpMenu.open();
     } else if (next == Screen::WeatherPlace) {
         weatherMenu.open();
+    } else if (next == Screen::TileOrder) {
+        homeLayout.open();
     } else if (isAudioScreen(next)) {
         audio.open(next == Screen::Radio ? AudioMenu::View::Radio :
                    next == Screen::Recorder ? AudioMenu::View::Recorder : AudioMenu::View::Settings);
     } else if (next == Screen::Files) {
         files.open();
+    } else if (next == Screen::Web) {
+        webReader.open();
     } else if (isMeshScreen(next)) {
         meshMenu.open(next == Screen::MeshSettings);
     } else if (next == Screen::Contacts) {
@@ -1135,6 +1175,9 @@ bool editingText()
 
 Screen settingsSubpage()
 {
+    if (settings.tileOrderSelected()) {
+        return Screen::TileOrder;
+    }
     if (settings.meshSelected()) {
         return Screen::MeshSettings;
     }
@@ -1196,6 +1239,18 @@ void handleKey(Keypad::Key key, InputSource source)
         }
         return;
     }
+    if (screen == Screen::TileOrder) {
+        if (homeLayout.handleKey(ch)) {
+            showScreen(Screen::Settings, source);
+        }
+        return;
+    }
+    if (screen == Screen::Web) {
+        if (webReader.handleKey(ch)) {
+            showScreen(Screen::Home, source);
+        }
+        return;
+    }
     if (isAudioScreen(screen)) {
         if (audio.handleKey(ch)) {
             showScreen(audioBackScreen(), source);
@@ -1230,7 +1285,7 @@ void handleKey(Keypad::Key key, InputSource source)
     }
     if (screen == Screen::Home) {
         if (ch == Keypad::Enter) {
-            showScreen(Apps[selectedApp], source);
+            showScreen(appScreen(homeLayout.appAt(selectedApp)), source);
         } else if (ch == 'q' || ch == 'p') {
             browseApps(ch == 'q' ? -1 : 1);
         } else if (ch == 'w' || ch == 's') {
@@ -1248,6 +1303,8 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::Recorder, source);
         } else if (ch == 'f') {
             showScreen(Screen::Files, source);
+        } else if (ch == 'e') {
+            showScreen(Screen::Web, source);
         } else if (ch == 'm') {
             showScreen(Screen::Radio, source);
         } else if (ch == 'c') {
@@ -1264,9 +1321,7 @@ void handleKey(Keypad::Key key, InputSource source)
     if (screen == Screen::Settings) {
         if (ch == Keypad::Delete) {
             showScreen(Screen::Home, source);
-        } else if (ch == Keypad::Enter &&
-                   (settings.ntpSelected() || settings.weatherSelected() || settings.audioSelected() ||
-                    settings.meshSelected())) {
+        } else if (ch == Keypad::Enter && settings.subpageSelected()) {
             showScreen(settingsSubpage(), source);
         } else {
             settings.handleKey(ch);
@@ -1362,7 +1417,7 @@ void handleTouch()
             if (appCard(row).contains(touch.x, touch.y)) {
                 const int i = firstApp + row;
                 selectedApp = i;
-                showScreen(Apps[i], InputSource::Touch);
+                showScreen(appScreen(homeLayout.appAt(i)), InputSource::Touch);
                 break;
             }
         }
@@ -1381,6 +1436,16 @@ void handleTouch()
     case Screen::WeatherPlace:
         if (weatherMenu.handleTap(touch.x, touch.y, wifi.page() == WifiMenu::Page::Connected)) {
             showScreen(Screen::Settings, InputSource::Touch);
+        }
+        break;
+    case Screen::TileOrder:
+        if (homeLayout.handleTap(touch.x, touch.y)) {
+            showScreen(Screen::Settings, InputSource::Touch);
+        }
+        break;
+    case Screen::Web:
+        if (webReader.handleTap(touch.x, touch.y)) {
+            showScreen(Screen::Home, InputSource::Touch);
         }
         break;
     case Screen::AudioSettings:
@@ -1469,6 +1534,12 @@ void pollInputs()
             }
         } else if (ch == 't') {
             DeviceClock::printStatus();
+        } else if (screen == Screen::TileOrder || screen == Screen::Web) {
+            if (ch == '?' && screen == Screen::Web) {
+                webReader.printStatus();
+            } else if (ch > 0) {
+                handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
+            }
         } else if (screen == Screen::Files) {
             if (ch == '?') {
                 files.printStatus();
@@ -1524,7 +1595,8 @@ void pollInputs()
         } else if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Ntp ||
                    screen == Screen::WeatherPlace) {
             if (ch == 'h' || ch == 'g' || ch == 'd' || ch == 'u' || ch == 'm' || ch == 'c' || ch == 'w' || ch == 's' ||
-                 ch == 'k' || ch == 'v' || ch == 'f' || ch == 'a' || ch == 'l' || ch == '\n' || ch == '\b' || ch == 127) {
+                 ch == 'k' || ch == 'v' || ch == 'f' || ch == 'e' || ch == 'a' || ch == 'l' ||
+                 ch == '\n' || ch == '\b' || ch == 127) {
                 handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
             }
         } else if (ch == 'h' || ch == 'g' || ch == 'd') {
@@ -1565,6 +1637,7 @@ void setup()
 
     Weather::begin();
     settings.begin();
+    homeLayout.begin();
     DeviceClock::begin();
     audio.begin();
     Contacts::begin();
@@ -1607,6 +1680,7 @@ void loop()
     pollInputs();
     handleTouch();
     weatherMenu.update();
+    webReader.update();
     const bool weatherChanged = Weather::update(screen != Screen::Locked && wifi.page() == WifiMenu::Page::Connected);
     if (weatherChanged) {
         if (screen == Screen::Home) {
@@ -1633,6 +1707,12 @@ void loop()
         redraw = true;
     }
     if (files.takeRedraw() && screen == Screen::Files) {
+        redraw = true;
+    }
+    if (homeLayout.takeRedraw() && screen == Screen::TileOrder) {
+        redraw = true;
+    }
+    if (webReader.takeRedraw() && screen == Screen::Web) {
         redraw = true;
     }
     const uint32_t meshRevision = MeshRadio::revision();

@@ -14,7 +14,9 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, and **About** three at a time. Use **W/S** to move the selection and **Enter** to open it. Where **Prev/Next** is shown, use **Q/P** or tap the buttons to browse. In **Messages**, **Q/P** browses newer or older LoRa messages. Both keys work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
+Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, and **Web** three at a time. Use **W/S** to move the selection and **Enter** to open it. Where **Prev/Next** is shown, use **Q/P** or tap the buttons to browse. In **Messages**, **Q/P** browses newer or older LoRa messages. Both keys work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
+
+Open **Settings → Tile order** to rearrange the Home tiles. Tap a row and use **Up/Down**, or select it with **W/S** and move it with **A/D**. Use **Prev/Next** or **Q/P** to browse the rest of the list. **Save** or **Enter** applies the order and keeps it across restarts. **Default** restores the original order in the editor. Save to apply it, or use **Cancel** or **Del** to discard changes.
 
 Tap **Lock** on Home or press **L** to lock the device. The e-paper shows the local clock, date, cached weather, and selected lock mode. Both lights turn off. Press **W** to unlock and return Home.
 
@@ -63,6 +65,12 @@ Open **Card recordings** or press **L** to browse the saved clips, newest first.
 Open **Files** from Home or press **F**. Tap a folder or file to open it, or use **W/S** to select a row and **Enter** to open it. Use **Prev/Next** or **Q/P** to change pages. **Back** or **Del** takes you to the parent folder, and at the card root it returns to Home. Choose **Rescan** or press **R** to remount the card and return to its root. With the slot empty, Files shows a prompt to insert a card and rescan.
 
 Files plays 16-bit PCM WAV files with one or two channels and sample rates from 8 to 48 kHz, including Recorder clips. It streams audio from the card using the saved output and volume settings. Tap the playing file, press **Enter**, or use **Stop** to stop it. Other files appear in the list. USB serial **F** opens Files from Home, and `?` reports card availability and the number of entries on the page.
+
+## Web reader experiment
+
+Open **Web** from Home or press **E** after Wi-Fi connects and the clock synchronizes. Tap an article, or use **W/S** and **Enter**. Read with **Prev/Next** or **Q/P**. Open **Links** with a tap, **L**, or **Enter**, then choose a related article. **Back** or **Del** returns to the previous view or restores the previous article at its original page. Back also cancels a download. The reader keeps up to three previous articles in memory.
+
+This prototype reads introductions and related titles from the Czech Wikipedia API. It displays the article title and source, using the built-in font without accents. It uses certificate-verified HTTPS, disables automatic redirects, and caps each JSON response at 8 KiB. USB serial **E** opens the reader from Home, and `?` reports its current page or list. [Czech Wikipedia](https://cs.wikipedia.org/) · [TextExtracts API](https://www.mediawiki.org/wiki/Extension:TextExtracts)
 
 ## Internet Radio
 
@@ -136,7 +144,8 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 4. Weather. The lock screen shows cached current conditions and a three-day forecast for a city found by name, a preset city, or GPS location. [Open-Meteo Forecast API](https://open-meteo.com/en/docs) · [Geocoding API](https://open-meteo.com/en/docs/geocoding-api)
 5. Internet radio. Audio streams four built-in Czech Radio stations over Wi-Fi using the shared volume and output controls.
 6. Games and experiments.
-   - Web. Try a paginated text reader with links.
+   - Web reader. The prototype displays articles and links from Czech Wikipedia. Use the e-paper to assess page length and link navigation before expanding the set of sources.
+   - E-books. Reuse the reader's pagination and navigation to open DRM-free, reflowable EPUB books offline from microSD.
    - Doom. Portrait display testing is on hold after the initial e-paper experiment.
    - Snake. Build our own grid-based game for the thumb keyboard, with a paced mode and redraws limited to the changed cells where possible.
    - Falling blocks (Tetris-inspired). Build our own puzzle game with an original set of pieces and scoring. Try a turn-based mode where each move or rotation also advances the fall by one row.
