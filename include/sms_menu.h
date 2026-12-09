@@ -11,12 +11,14 @@ public:
     enum class Action { None, Back, Contacts, Refresh, Unlock, Send, DeleteOne, DeleteAll };
     enum class Line { Checking, Ready, Locked, Unavailable };
 
+    void begin() { inbox_.begin(); }
     void open();
     void setLine(Line line);
     void setRecipient(const char* number);
     void startInbox();
-    void addMessage(const Sms::Message& message, Sms::Store store, uint16_t index);
-    void finishInbox(bool complete);
+    void addMessage(const Sms::Message& message, Sms::Store store, uint16_t index, bool modemUnread);
+    bool finishInbox(bool complete);
+    unsigned unreadCount() const { return inbox_.unreadCount(); }
     void sending(bool active, const char* message, bool sent = false);
     void deleting();
     void deletionResult(const char* status);

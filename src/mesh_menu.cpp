@@ -640,6 +640,11 @@ void MeshMenu::drawDetails(Adafruit_GFX& display) const
     Ui::button(display, SettingsBack, "Back");
 }
 
+void MeshMenu::markVisibleRead() const
+{
+    if (!settings_ && !details_ && !choosingPeer_ && !editing()) MeshRadio::markRead(selected_);
+}
+
 void MeshMenu::draw(Adafruit_GFX& display) const
 {
     display.setTextSize(1);

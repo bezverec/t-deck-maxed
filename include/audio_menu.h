@@ -6,6 +6,8 @@
 #include "card_recordings.h"
 #include "recording_wav.h"
 
+enum class NotificationSound : uint8_t;
+
 class AudioMenu {
 public:
     enum class View { Recorder, Library, Radio, Settings };
@@ -24,10 +26,13 @@ public:
     void stopWav();
     bool playingWav() const { return state_ == State::Wav; }
     bool usesSpeaker() const { return !headphones_; }
+    bool playNotification(NotificationSound sound, bool priority);
+    bool notificationPlaying() const { return state_ == State::Notification; }
+    void stopNotification();
     const char* message() const { return message_; }
 
 private:
-    enum class State { Idle, Recording, Playing, Tone, RadioConnecting, RadioPlaying, Wav };
+    enum class State { Idle, Recording, Playing, Tone, Notification, RadioConnecting, RadioPlaying, Wav };
     static constexpr unsigned BlockSize = 256;
     static constexpr size_t WavBufferFrames = AudioCodec::SampleRate * 4;
 
@@ -48,6 +53,7 @@ private:
     void drawSettings(Adafruit_GFX& display) const;
     bool radioActive() const;
     void finish(const char* message);
+    void finishNotification(const char* result);
     void updateCapture();
     void updatePlayback();
     void updateRadio();
@@ -67,6 +73,7 @@ private:
     uint32_t lastTransfer_ = 0;
     uint8_t volume_ = 40;
     State state_ = State::Idle;
+    NotificationSound notificationSound_{};
     bool codecDetected_ = false;
     bool headphones_ = false;
     bool savePending_ = false;

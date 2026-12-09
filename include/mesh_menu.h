@@ -13,6 +13,7 @@ public:
     bool handleKey(Keypad::Key key, bool shifted);
     bool handleTap(int x, int y);
     void draw(Adafruit_GFX& display) const;
+    void markVisibleRead() const;
     static void drawLock(Adafruit_GFX& display, bool saving);
     bool takeRedraw();
 

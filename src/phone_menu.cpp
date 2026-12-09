@@ -105,6 +105,14 @@ void PhoneMenu::moveRecent(int delta)
     redraw_ = true;
 }
 
+void PhoneMenu::openRecents()
+{
+    view_ = View::Recents;
+    recent_ = 0;
+    setNotice(history_.markRecentsSeen() ? "" : "Could not mark calls as seen.");
+    history_.printStatus();
+}
+
 void PhoneMenu::useRecent()
 {
     if (recent_ >= history_.count()) return;
@@ -151,10 +159,7 @@ PhoneMenu::Action PhoneMenu::handleKey(Keypad::Key key)
         return Action::None;
     }
     if (key.normal == Keypad::Sym) {
-        view_ = View::Recents;
-        recent_ = 0;
-        setNotice("");
-        history_.printStatus();
+        openRecents();
         return Action::None;
     }
     if (key.normal == Keypad::Alt || key.normal == 27) return Action::Back;

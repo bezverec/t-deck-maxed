@@ -40,10 +40,7 @@ const char* contactLabel(const char* number)
 void SmsMenu::open()
 {
     view_ = View::Inbox;
-    line_ = Line::Checking;
-    inbox_.reset();
     selected_ = 0;
-    inboxSignature_ = 0;
     readText_.clear();
     recipient_[0] = text_[0] = '\0';
     sending_ = false;
@@ -52,8 +49,8 @@ void SmsMenu::open()
 
 void SmsMenu::setLine(Line line)
 {
+    redraw_ |= line_ != line;
     line_ = line;
-    redraw_ = true;
 }
 
 void SmsMenu::setRecipient(const char* number)
@@ -74,14 +71,14 @@ void SmsMenu::startInbox()
     inbox_.reset();
 }
 
-void SmsMenu::addMessage(const Sms::Message& message, Sms::Store store, uint16_t index)
+void SmsMenu::addMessage(const Sms::Message& message, Sms::Store store, uint16_t index, bool modemUnread)
 {
-    inbox_.add(message, store, index);
+    inbox_.add(message, store, index, modemUnread);
 }
 
-void SmsMenu::finishInbox(bool complete)
+bool SmsMenu::finishInbox(bool complete)
 {
-    inbox_.finish();
+    const bool newMessage = inbox_.finish(complete);
     const uint32_t signature = inbox_.signature();
     redraw_ |= signature != inboxSignature_;
     inboxSignature_ = signature;
@@ -90,6 +87,7 @@ void SmsMenu::finishInbox(bool complete)
     const bool displayingError = strcmp(notice_, ReadError) == 0;
     if (!complete && !displayingError) notice("Could not read all SMS storage.");
     else if (complete && displayingError) notice("");
+    return newMessage;
 }
 
 void SmsMenu::sending(bool active, const char* message, bool sent)
@@ -139,7 +137,7 @@ void SmsMenu::openMessage()
     // The e-paper font uses single-byte glyphs. Convert before wrapping lines.
     Reader::displayText(readText_.c_str(), &readText_[0], readText_.size());
     pages_.reset(readText_.c_str());
-    notice("");
+    notice(inbox_.markRead(selected_) ? "" : "Could not mark SMS as read.");
 }
 
 void SmsMenu::newDraft(const char* number)
@@ -294,7 +292,8 @@ void SmsMenu::draw(Adafruit_GFX& display) const
             const auto& sms = part(entry.records.front()).message;
             display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
             if (selected_ == first + i) display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
-            printPreview(display, 21, row.y + 7, contactLabel(sms.sender), 33);
+            if (entry.unread) display.fillCircle(219, row.y + 10, 2, GxEPD_BLACK);
+            printPreview(display, 21, row.y + 7, contactLabel(sms.sender), 32);
             if (entry.receivedParts < sms.totalParts) {
                 char partial[35];
                 snprintf(partial, sizeof(partial), "Incomplete SMS (%u/%u parts)", entry.receivedParts, sms.totalParts);

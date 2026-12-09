@@ -9,6 +9,7 @@
 #include "audio_codec.h"
 #include "internet_radio.h"
 #include "keypad_layout.h"
+#include "notification_settings.h"
 #include "ui_layout.h"
 
 namespace {
@@ -18,6 +19,8 @@ constexpr char HeadphonesKey[] = "headphones";
 constexpr unsigned CaptureSeconds = 10;
 constexpr unsigned CaptureSamples = AudioCodec::SampleRate * CaptureSeconds;
 constexpr unsigned ToneSamples = AudioCodec::SampleRate * 350 / 1000;
+constexpr unsigned NoteFrames = AudioCodec::SampleRate * 170 / 1000;
+constexpr unsigned AudibleFrames = AudioCodec::SampleRate * 140 / 1000;
 constexpr unsigned SettleSamples = AudioCodec::SampleRate * 80 / 1000;
 constexpr uint32_t TransferTimeoutMs = 750;
 constexpr uint32_t DrainTimeMs = 150;  // Eight 256-frame DMA buffers at 16 kHz, plus a margin.
@@ -72,12 +75,24 @@ const char* cardError(CardRecordings::Result result)
     }
 }
 
-int toneSample(unsigned frame)
+int toneSample(unsigned frame, unsigned frequency = 880, unsigned length = ToneSamples)
 {
-    constexpr float PhaseStep = 6.283185307f * 880 / AudioCodec::SampleRate;
     constexpr unsigned FadeSamples = AudioCodec::SampleRate / 200;
-    const unsigned edge = std::min({frame, ToneSamples - 1 - frame, FadeSamples});
-    return static_cast<int>(14000 * sinf(PhaseStep * frame) * edge / FadeSamples);
+    const unsigned edge = std::min({frame, length - 1 - frame, FadeSamples});
+    const float phase = (6.283185307f / AudioCodec::SampleRate) * frequency * frame;
+    return static_cast<int>(14000 * sinf(phase) * edge / FadeSamples);
+}
+
+int notificationSample(NotificationSound sound, unsigned frame)
+{
+    constexpr unsigned Chime[] = {784, 1047};
+    constexpr unsigned Melody[] = {523, 659, 784, 1047};
+    const unsigned step = frame / NoteFrames;
+    const unsigned offset = frame % NoteFrames;
+    if (offset >= AudibleFrames) return 0;
+    const unsigned frequency = sound == NotificationSound::Melody ? Melody[step] :
+                               sound == NotificationSound::Chime ? Chime[step] : 880;
+    return toneSample(offset, frequency, AudibleFrames);
 }
 }
 
@@ -107,9 +122,41 @@ void AudioMenu::open(View view)
 
 void AudioMenu::close()
 {
-    if (state_ != State::Idle || savePending_) {
+    if (notificationPlaying()) {
+        stopNotification();
+    } else if (state_ != State::Idle || savePending_) {
         finish(state_ == State::Recording ? "Recording stopped." : "Playback stopped.");
     }
+}
+
+bool AudioMenu::playNotification(NotificationSound sound, bool priority)
+{
+    if (!volume_ || sound == NotificationSound::Silent || sound >= NotificationSound::Count) return false;
+    if (state_ != State::Idle) {
+        if (!priority) return false;
+        close();
+    }
+    codecDetected_ = AudioCodec::start(AudioCodec::Direction::Playback, !headphones_);
+    if (!codecDetected_) return false;
+    notificationSound_ = sound;
+    playbackCount_ = NoteFrames * (sound == NotificationSound::Melody ? 4 : sound == NotificationSound::Chime ? 2 : 1);
+    played_ = 0;
+    lastTransfer_ = millis();
+    state_ = State::Notification;
+    updatePlayback();
+    return notificationPlaying();
+}
+
+void AudioMenu::finishNotification(const char* result)
+{
+    const bool stopped = AudioCodec::stop();
+    state_ = State::Idle;
+    Serial.printf("Alert audio | %s | Frames: %u\n", stopped ? result : "shutdown failed", played_);
+}
+
+void AudioMenu::stopNotification()
+{
+    if (notificationPlaying()) finishNotification("stopped");
 }
 
 void AudioMenu::adjustVolume(int step)
@@ -607,10 +654,12 @@ void AudioMenu::updateCapture()
 void AudioMenu::updatePlayback()
 {
     const bool tone = state_ == State::Tone;
+    const bool notification = notificationPlaying();
     const unsigned total = playbackCount_;
     if (played_ == total) {
         if (millis() - lastTransfer_ >= DrainTimeMs) {
-            finish(tone ? "Test tone complete." : "Playback complete.");
+            if (notification) finishNotification("complete");
+            else finish(tone ? "Test tone complete." : "Playback complete.");
         }
         return;
     }
@@ -620,13 +669,15 @@ void AudioMenu::updatePlayback()
         const unsigned count = std::min(BlockSize, total - played_);
         for (unsigned i = 0; i < count; ++i) {
             const unsigned position = played_ + i;
-            const int sample = tone ? toneSample(position) : playback_[position];
+            const int sample = notification ? notificationSample(notificationSound_, position) :
+                               tone ? toneSample(position) : playback_[position];
             const int16_t scaled = sample * volume_ / 100;
             frames[i] = {scaled, scaled};
         }
         const int sent = AudioCodec::write(frames, count);
         if (sent < 0 || (sent == 0 && millis() - lastTransfer_ >= TransferTimeoutMs)) {
-            finish("Speaker stream interrupted.");
+            if (notification) finishNotification("stream interrupted");
+            else finish("Speaker stream interrupted.");
             return;
         }
         if (!sent) {
@@ -644,7 +695,7 @@ void AudioMenu::update()
 {
     if (state_ == State::Recording) {
         updateCapture();
-    } else if (state_ == State::Tone || state_ == State::Playing) {
+    } else if (state_ == State::Tone || state_ == State::Playing || notificationPlaying()) {
         updatePlayback();
     } else if (playingWav()) {
         updateWav();

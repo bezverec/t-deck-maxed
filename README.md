@@ -2,7 +2,9 @@
 
 Experimental PlatformIO firmware for the LILYGO T-Deck Max with an ESP32-S3, a SIMCom A7682E modem, and an SX1262 LoRa radio. The startup screen shows the **T-Deck MAXed** logo and firmware version. The 240 × 320 portrait e-paper display then shows the home screen.
 
-The top bar shows the Wi-Fi connection state, battery percentage, and charging state. The battery gauge supplies the percentage. `Charging` and `Charged` come from the charger, while `USB idle` means external power is present with no active charge. `--%` or `Power ?` appear if the corresponding reading is unavailable.
+The top bar shows icons and counts for missed calls, unread SMS, and unread LoRa messages. Tap an icon on Home to open its app. The right side shows Wi-Fi, battery level, and an external power symbol. `--%` appears if the battery reading is unavailable. USB serial `b` reports the counts and the charger state.
+
+Open **Settings → Notifications** for separate **Calls**, **SMS**, and **LoRa** profiles. Each profile saves its own vibration switch and one of **Silent**, **Beep**, **Chime**, or **Melody**. All three profiles start silent with vibration off. The **T Test** button plays the selected profile locally. Alerts use the volume and speaker or headphone setting under **Audio**. Call alerts repeat while ringing and stop when the call is answered, declined, or ended. SMS and LoRa alerts play once per reception and work on the **Normal** lock screen. Message sounds use the audio output when it is free.
 
 ## Date and time
 
@@ -22,7 +24,7 @@ Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recor
 
 Open **Settings → Tile order** to rearrange the Home tiles. Tap a row and use **Up/Down**, or select it with **W/S** and move it with **A/D**. Use **Prev/Next** or **Q/P** to browse the rest of the list. **Save** or **Enter** applies the order and keeps it across restarts. **Default** restores the original order in the editor. Save to apply it, or use **Cancel** or **Del** to discard changes.
 
-Tap **Lock** on Home or press **L** to lock the device. The e-paper shows the local clock, date, cached weather, and selected lock mode. Both lights turn off. Press **U** to unlock and return Home.
+Press **L** on Home to lock the device. The e-paper shows the local clock, date, cached weather, the selected lock mode, and any notification counts. Both lights turn off. Press **U** to unlock and return Home.
 
 Press **Space** to light the screen and keyboard for ten seconds. Press it again to end the preview early. Hold **Space** and press **L** to keep both lights on until you repeat the shortcut or turn off the device. These shortcuts work while locked and use temporary brightness when a saved light level is zero. The processor stays awake while the shortcut is keeping the lights on. Space and L retain their normal text-entry behavior in the Wi-Fi and NTP editors.
 
@@ -134,7 +136,7 @@ Incoming calls appear over the current screen while the modem is active, includi
 
 ## SMS
 
-Open **SMS** from Home or press the physical **J** key. Unlock the SIM when prompted. The inbox displays up to 24 recent messages stored by the modem or SIM. It updates while open. Use **Refresh** to read the storage again, then tap a message or select it with **W/S** and **Enter**. Refreshing the inbox marks stored messages as read. The reader combines received GSM and UCS-2 SMS parts into one entry, shows gaps when a part is missing, and offers **Prev/Next** or **Q/P** to page through the text when it spans more than one screen.
+Open **SMS** from Home or press the physical **J** key. Unlock the SIM when prompted. The inbox displays up to 24 recent messages stored by the modem or SIM and updates when the active modem signals a new message. A dot marks each unread message. Tap the message or select it with **W/S** and **Enter** to read it and update the notification count. **Refresh** reloads the inbox and preserves unread status. The reader combines received GSM and UCS-2 SMS parts into one entry, shows gaps when a part is missing, and offers **Prev/Next** or **Q/P** to page through the text when it spans more than one screen.
 
 Choose **New** or press **N**. Type the recipient's number or use **Sym** to choose a recipient from Contacts. **Reply** fills the sender's number when it is dialable. Type the message on the physical keyboard. **Alt** switches to symbols, **Sym** adds a Czech accent, and **Shift + Enter** inserts a line break. A single outgoing UCS-2 message supports up to 70 characters. **Review** opens a confirmation screen before **Send** submits the message to the modem. USB status shows counts and send results without printing message bodies or phone numbers.
 

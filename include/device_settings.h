@@ -23,13 +23,14 @@ public:
     bool ntpSelected() const { return row_ == NtpServers; }
     bool weatherSelected() const { return row_ == WeatherPlace; }
     bool audioSelected() const { return row_ == AudioSettings; }
+    bool notificationsSelected() const { return row_ == Notifications; }
     bool meshSelected() const { return row_ == MeshSettings; }
     bool tileOrderSelected() const { return row_ == TileOrder; }
     bool manualClockSelected() const { return row_ == ManualClock; }
     bool subpageSelected() const
     {
         return ntpSelected() || weatherSelected() || audioSelected() || meshSelected() || tileOrderSelected() ||
-               manualClockSelected();
+               manualClockSelected() || notificationsSelected();
     }
     bool powerSaving() const { return values_.powerSaving; }
     bool gpsEnabled() const { return values_.gpsEnabled; }
@@ -37,6 +38,9 @@ public:
     bool wifiEnabled() const { return values_.wifiEnabled; }
     bool mobileDataEnabled() const { return values_.mobileDataEnabled; }
     void update();
+    bool playNotificationVibration(bool call);
+    bool notificationVibrating() const { return notifying_; }
+    void stopNotificationVibration();
     bool takeRedraw();
     void draw(Adafruit_GFX& display) const;
     void printStatus() const;
@@ -46,7 +50,7 @@ private:
     enum class LightOverride : uint8_t { None, Timed, Held };
     enum Row : uint8_t { DisplayLight, KeyboardLight, Vibrations, VibrationTest, TimeMode, NtpServers,
                          WeatherPlace, LockMode, AudioSettings, MeshSettings, TileOrder, GpsPower, GpsOnLock,
-                         ManualClock, WifiPower, MobileData, RowCount };
+                         ManualClock, WifiPower, MobileData, Notifications, RowCount };
     struct Values {
         uint8_t display;
         uint8_t keyboard;
@@ -82,6 +86,7 @@ private:
     bool motorReady_ = false;
     bool playing_ = false;
     bool testing_ = false;
+    bool notifying_ = false;
     uint32_t started_ = 0;
     bool redraw_ = false;
 };

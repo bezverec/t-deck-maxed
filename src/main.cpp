@@ -43,6 +43,7 @@
 #include "weather_menu.h"
 #include "web_reader.h"
 #include "network_diagnostics.h"
+#include "notification_settings.h"
 #include "wifi_menu.h"
 
 namespace {
@@ -63,6 +64,7 @@ NtpMenu ntpMenu;
 ManualClockMenu manualClockMenu;
 WeatherMenu weatherMenu;
 AudioMenu audio;
+NotificationSettings notifications(audio, settings);
 FilesMenu files(audio);
 Calculator calculator;
 MeshMenu meshMenu;
@@ -76,7 +78,7 @@ PhoneMenu phoneMenu(phoneHistory);
 SmsMenu smsMenu;
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
                     Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
-                    ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, Sms, PowerOff, Clock, Locked };
+                    ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, Sms, PowerOff, Clock, Locked, Notifications };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 enum class PowerOffChoice { Cancel, Confirm, Shutdown };
 Screen screen = Screen::Home;
@@ -102,9 +104,11 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.36.00";
+constexpr char FirmwareVersion[] = "v00.38.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
-constexpr Ui::Rect LockButton{70, 5, 58, 28};
+constexpr Ui::Rect NotificationSlots[] = {{86, 0, 34, 35}, {120, 0, 34, 35}, {154, 0, 34, 35}};
+constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh};
+std::array<unsigned, 3> displayedNotifications{};
 constexpr Ui::Rect RefreshButton{12, 246, 68, 34};
 constexpr Ui::Rect NetworkTestsButton{86, 246, 68, 34};
 constexpr Ui::Rect CellularButton{160, 246, 68, 34};
@@ -175,7 +179,10 @@ bool smsSubmitOk = false;
 char smsSubmitPdu[Sms::PduHexBytes]{};
 bool smsRefreshPending = false;
 bool smsInboxDirty = false;
+bool smsInboxRetry = false;
+bool smsIndicationsReady = false;
 uint16_t smsInboxIndex = 0;
+bool smsPartUnread = false;
 Sms::Store smsInboxStore = Sms::Store::Modem;
 const Sms::Message* smsDeleteExpected = nullptr;
 bool smsDeleteMatches = false;
@@ -209,6 +216,7 @@ struct LockSleepStatus {
 };
 LockSleepStatus lockSleep;
 uint32_t displayedMeshRevision = 0;
+uint32_t noticedMeshTexts = 0;
 
 struct AtReply {
     bool ok = false;
@@ -400,6 +408,9 @@ void cutModemSupply()
     nextModemClockRead = 0;
     phoneHistory.finish(millis());
     phoneMenu.setCall(PhoneMenu::Call::Idle);
+    smsMenu.setLine(SmsMenu::Line::Checking);
+    smsIndicationsReady = false;
+    lastSmsRefresh = 0;
     phoneCallerIdConfigured = phoneStatusKnown = false;
     phoneRinging = phoneVoiceStarted = phoneVoiceEnded = false;
     phoneRingNumber[0] = '\0';
@@ -778,6 +789,13 @@ const char* chargeLabel()
 
 void updateStatusBar(bool readPowerNow = false)
 {
+    const std::array<unsigned, 3> notifications{
+        phoneHistory.missedCount(), smsMenu.unreadCount(), MeshRadio::unreadCount()
+    };
+    if (notifications != displayedNotifications) {
+        displayedNotifications = notifications;
+        headerRedraw = true;
+    }
     const char* label = wifiLabel();
     if (strcmp(displayedWifiLabel, label) != 0) {
         displayedWifiLabel = label;
@@ -812,6 +830,8 @@ void printStatusBar()
     }
     Serial.printf("Status bar | Battery: %s | Power: %s | %s | Charger: %s\n",
                   battery, chargeLabel(), wifiLabel(), charger);
+    Serial.printf("Notifications | Missed: %u | SMS: %u | LoRa: %u\n",
+                  phoneHistory.missedCount(), smsMenu.unreadCount(), MeshRadio::unreadCount());
     if (screen == Screen::Home) {
         const auto* weather = Weather::readingForSelectedPlace();
         if (weather) {
@@ -837,6 +857,7 @@ const char* screenName(Screen page)
     case Screen::ManualClock: return "Set date/time";
     case Screen::WeatherPlace: return "Weather place";
     case Screen::AudioSettings: return "Audio settings";
+    case Screen::Notifications: return "Notifications";
     case Screen::Recorder: return "Recorder";
     case Screen::Files: return "Files";
     case Screen::Radio: return "Internet Radio";
@@ -976,42 +997,93 @@ bool showingCallOverlay()
     return screen != Screen::Phone && phoneMenu.busy();
 }
 
-void drawHeader()
+void drawNotification(unsigned slot, unsigned count)
+{
+    if (!count) return;
+    constexpr int y = 5;
+    const int x = NotificationSlots[slot].x + 1;
+    switch (NotificationScreens[slot]) {
+    case Screen::Phone:
+        display.drawLine(x + 2, y + 3, x + 7, y + 8, GxEPD_BLACK);
+        display.drawLine(x + 1, y + 4, x + 7, y + 10, GxEPD_BLACK);
+        display.fillRoundRect(x, y, 4, 5, 1, GxEPD_BLACK);
+        display.fillRoundRect(x + 7, y + 7, 5, 4, 1, GxEPD_BLACK);
+        break;
+    case Screen::Sms:
+        display.drawRect(x, y + 1, 12, 9, GxEPD_BLACK);
+        display.drawLine(x + 1, y + 2, x + 6, y + 6, GxEPD_BLACK);
+        display.drawLine(x + 6, y + 6, x + 10, y + 2, GxEPD_BLACK);
+        break;
+    case Screen::Mesh:
+        display.drawLine(x + 3, y + 10, x + 6, y + 3, GxEPD_BLACK);
+        display.drawLine(x + 6, y + 3, x + 9, y + 10, GxEPD_BLACK);
+        display.drawFastHLine(x + 4, y + 8, 5, GxEPD_BLACK);
+        display.drawLine(x + 2, y, x + 1, y + 4, GxEPD_BLACK);
+        display.drawLine(x + 10, y, x + 11, y + 4, GxEPD_BLACK);
+        break;
+    default: break;
+    }
+    display.setCursor(x + 14, y + 2);
+    if (count > 99) display.print("99+");
+    else display.print(count);
+}
+
+void drawConnectionStatus()
 {
     const int right = display.width() - 12;
+    const int wifiX = right - 29;
+    display.drawLine(wifiX - 7, 8, wifiX - 4, 5, GxEPD_BLACK);
+    display.drawFastHLine(wifiX - 4, 5, 9, GxEPD_BLACK);
+    display.drawLine(wifiX + 4, 5, wifiX + 7, 8, GxEPD_BLACK);
+    if (!wifiSuspended && wifi.page() == WifiMenu::Page::Connected) {
+        display.drawLine(wifiX - 4, 11, wifiX - 2, 9, GxEPD_BLACK);
+        display.drawFastHLine(wifiX - 2, 9, 5, GxEPD_BLACK);
+        display.drawLine(wifiX + 2, 9, wifiX + 4, 11, GxEPD_BLACK);
+        display.fillCircle(wifiX, 14, 1, GxEPD_BLACK);
+    } else if (wifiSuspended || (wifi.page() != WifiMenu::Page::Connecting && wifi.page() != WifiMenu::Page::Scanning)) {
+        display.drawLine(wifiX - 7, 4, wifiX + 6, 16, GxEPD_BLACK);
+    }
+
+    display.drawRect(right - 16, 5, 15, 10, GxEPD_BLACK);
+    display.drawFastVLine(right - 1, 8, 4, GxEPD_BLACK);
+    if (power.batteryPercent >= 0) {
+        const int fill = (power.batteryPercent * 11 + 50) / 100;
+        if (fill) display.fillRect(right - 14, 7, fill, 6, GxEPD_BLACK);
+    }
+    if (power.charge == ChargeState::Charging || power.charge == ChargeState::Complete ||
+        power.charge == ChargeState::External) {
+        display.drawLine(wifiX + 1, 21, wifiX - 2, 25, GxEPD_BLACK);
+        display.drawFastHLine(wifiX - 2, 25, 5, GxEPD_BLACK);
+        display.drawLine(wifiX + 2, 25, wifiX - 1, 29, GxEPD_BLACK);
+    }
+    char battery[6];
+    batteryLabel(battery, sizeof(battery));
+    display.setCursor(right - 6 * strlen(battery), 22);
+    display.print(battery);
+}
+
+void drawHeader()
+{
     if (showingCallOverlay()) {
         display.setTextSize(2);
         drawLine(12, "Phone");
     } else if (screen == Screen::Home || screen == Screen::Locked) {
         display.setTextSize(2);
         drawLine(12, screenName(screen));
-        if (screen == Screen::Home && keypadReady) {
-            Ui::button(display, LockButton, "Lock");
-        }
     } else {
         display.drawRoundRect(HomeButton.x, HomeButton.y, HomeButton.width,
                               HomeButton.height, 3, GxEPD_BLACK);
         display.drawTriangle(15, 19, 23, 12, 31, 19, GxEPD_BLACK);
         display.drawRect(17, 19, 13, 9, GxEPD_BLACK);
-        const bool compact = screen == Screen::Diagnostics || screen == Screen::NetworkDiagnostics ||
-                             screen == Screen::SimPin || screen == Screen::Cellular ||
-                             screen == Screen::Ntp ||
-                             screen == Screen::WeatherPlace || screen == Screen::Radio ||
-                             screen == Screen::AudioSettings || screen == Screen::MeshSettings ||
-                             screen == Screen::Mesh;
+        const char* title = screen == Screen::Mesh ? "LoRa messages" : screenName(screen);
+        const bool compact = strlen(title) > 12;
         display.setTextSize(compact ? 1 : 2);
-        display.setCursor(44, compact ? 16 : 12);
-        display.print(screen == Screen::Mesh ? "LoRa messages" : screenName(screen));
+        display.setCursor(44, compact ? 22 : 18);
+        display.print(title);
     }
     display.setTextSize(1);
-    char battery[6];
-    char powerText[24];
-    batteryLabel(battery, sizeof(battery));
-    snprintf(powerText, sizeof(powerText), "%s %s", battery, chargeLabel());
-    display.setCursor(right - 6 * strlen(displayedWifiLabel), 9);
-    display.print(displayedWifiLabel);
-    display.setCursor(right - 6 * strlen(powerText), 22);
-    display.print(powerText);
+    for (unsigned i = 0; i < displayedNotifications.size(); ++i) drawNotification(i, displayedNotifications[i]);
+    drawConnectionStatus();
     display.drawFastHLine(12, 35, display.width() - 24, GxEPD_BLACK);
 }
 
@@ -1387,6 +1459,10 @@ void renderIfNeeded()
 
     const bool wholeScreen = fullRedraw || partialRefreshes >= (clockApp ? 60 : 12);
     const bool drawScreenBody = wholeScreen || redraw || (drawReadout && headerRedraw);
+    if (drawScreenBody && !callOverlay && screen == Screen::Mesh) {
+        meshMenu.markVisibleRead();
+        updateStatusBar();
+    }
     const bool drawScreenHeader = wholeScreen || headerRedraw;
     if (wholeScreen) {
         display.setFullWindow();
@@ -1428,6 +1504,7 @@ void renderIfNeeded()
             case Screen::AudioSettings:
             case Screen::Recorder:
             case Screen::Radio: audio.draw(display); break;
+            case Screen::Notifications: notifications.draw(display); break;
             case Screen::Files: files.draw(display); break;
             case Screen::Calculator: calculator.draw(display); break;
             case Screen::Mesh:
@@ -1810,7 +1887,9 @@ void showScreen(Screen next, InputSource source)
     if (next == Screen::Settings) {
         settings.open(screen == Screen::Ntp || screen == Screen::WeatherPlace ||
                       screen == Screen::AudioSettings || screen == Screen::MeshSettings ||
-                      screen == Screen::TileOrder || screen == Screen::ManualClock);
+                      screen == Screen::TileOrder || screen == Screen::ManualClock || screen == Screen::Notifications);
+    } else if (next == Screen::Notifications) {
+        notifications.open();
     } else if (next == Screen::Ntp) {
         ntpMenu.open();
     } else if (next == Screen::ManualClock) {
@@ -1857,6 +1936,7 @@ void showScreen(Screen next, InputSource source)
     if (next == Screen::Locked) {
         lockSleep = {};
         lockSleep.powerSaving = settings.powerSaving();
+        if (lockSleep.powerSaving) notifications.stop();
         if (lockSleep.powerSaving && modemRailEnabled) {
             shutdownModem();
             if (modemRailEnabled) cutModemSupply();
@@ -1971,6 +2051,9 @@ void applyPhoneCall(PhoneMenu::Call next, const char* number = "",
 {
     using Call = PhoneMenu::Call;
     const Call previous = phoneMenu.call();
+    if (previous != next && (previous == Call::Incoming || (next != Call::Incoming && next != Call::Idle))) {
+        notifications.stop();
+    }
     if (next == Call::Incoming) direction = PhoneHistory::Direction::Incoming;
     if (next == Call::Incoming || next == Call::Active || next == Call::Alerting || next == Call::Dialing) {
         phoneHistory.start(direction, number, phoneCallTimestamp());
@@ -2090,6 +2173,7 @@ void handlePhoneAction(PhoneMenu::Action action, InputSource source)
         return;
     }
     if (action == Action::End) {
+        notifications.stop();
         if (queryModem("AT+CHUP", 2500, nullptr, AtResponse::Private).ok) {
             phoneRinging = false;
             lastPhoneAction = millis();
@@ -2104,7 +2188,10 @@ void handlePhoneAction(PhoneMenu::Action action, InputSource source)
         return;
     }
 
-    if (action == Action::Answer) audio.close();
+    if (action == Action::Answer) {
+        notifications.stop();
+        audio.close();
+    }
     if (!setModemAudio(true)) {
         phoneMenu.setNotice("Could not route call audio.");
         return;
@@ -2133,9 +2220,12 @@ void readSmsInboxLine(const String& line)
         int status;
         smsInboxIndex = sscanf(line.c_str() + 6, "%d , %d", &index, &status) == 2 &&
                         index > 0 && index <= UINT16_MAX && (status == 0 || status == 1) ? index : 0;
+        smsPartUnread = smsInboxIndex && status == 0;
     } else if (smsInboxIndex && isxdigit(static_cast<unsigned char>(line[0]))) {
         Sms::Message message;
-        if (Sms::decodeDeliver(line.c_str(), message)) smsMenu.addMessage(message, smsInboxStore, smsInboxIndex);
+        if (Sms::decodeDeliver(line.c_str(), message)) {
+            smsMenu.addMessage(message, smsInboxStore, smsInboxIndex, smsPartUnread);
+        }
         smsInboxIndex = 0;
     }
 }
@@ -2154,26 +2244,30 @@ void restoreSmsStore(const AtReply& previous)
     else if (previous.value.startsWith("\"MT\"")) queryModem("AT+CPMS=\"MT\"", 3000, nullptr, AtResponse::Private);
 }
 
-bool listSmsStore(Sms::Store store)
+bool listSmsStore(Sms::Store store, bool interactive)
 {
     smsInboxIndex = 0;
     smsInboxStore = store;
-    return selectSmsStore(store) &&
-           queryModem("AT+CMGL=4", 15000, nullptr, AtResponse::Private, nullptr, readSmsInboxLine).ok;
+    return !phoneRinging && selectSmsStore(store) && !phoneRinging &&
+           queryModem("AT+CMGL=4", interactive ? 15000 : 3000, nullptr,
+                      AtResponse::Private, nullptr, readSmsInboxLine).ok;
 }
 
-void refreshSmsInbox()
+void refreshSmsInbox(bool interactive)
 {
     smsRefreshPending = false;
     smsInboxDirty = false;
+    if (!smsIndicationsReady) smsIndicationsReady = queryModem("AT+CNMI=2,1,0,0,0", 2000).ok;
     smsMenu.startInbox();
     const auto previous = queryModem("AT+CPMS?", 2000, "+CPMS:", AtResponse::Private);
-    const bool modem = listSmsStore(Sms::Store::Modem);
-    const bool sim = listSmsStore(Sms::Store::Sim);
+    const bool modem = listSmsStore(Sms::Store::Modem, interactive);
+    const bool sim = listSmsStore(Sms::Store::Sim, interactive);
     const bool complete = modem && sim;
     if (!previous.value.startsWith("\"SM\"") || !sim) restoreSmsStore(previous);
-    smsMenu.finishInbox(complete);
+    if (smsMenu.finishInbox(complete)) notifications.receive(NotificationSettings::Source::Sms);
     lastSmsRefresh = millis();
+    smsInboxRetry = !complete;
+    smsInboxDirty |= smsInboxRetry;
     if (!complete) Serial.println("SMS | Inbox read incomplete");
     smsMenu.printStatus();
 }
@@ -2246,6 +2340,12 @@ void updateSmsDeletion()
     smsInboxDirty = true;
 }
 
+void configureSmsLine()
+{
+    const bool ready = queryModem("AT+CMGF=0", 2000).ok;
+    smsMenu.setLine(ready ? SmsMenu::Line::Ready : SmsMenu::Line::Unavailable);
+}
+
 void refreshSms()
 {
     smsRefreshPending = false;
@@ -2255,19 +2355,13 @@ void refreshSms()
         diagnostics = status;
         if (status.sim == "READY") {
             modemKeptForLte = true;
-            const bool pdu = queryModem("AT+CMGF=0", 2000).ok;
-            if (pdu) {
-                queryModem("AT+CNMI=2,1,0,0,0", 2000);
-                smsMenu.setLine(SmsMenu::Line::Ready);
-            } else {
-                smsMenu.setLine(SmsMenu::Line::Unavailable);
-            }
+            configureSmsLine();
         } else {
             if (responding && !modemKeptForLte) shutdownModem();
             smsMenu.setLine(status.sim == "SIM PIN" ? SmsMenu::Line::Locked : SmsMenu::Line::Unavailable);
         }
     }
-    if (smsMenu.ready()) refreshSmsInbox();
+    if (smsMenu.ready()) refreshSmsInbox(true);
     else smsMenu.printStatus();
 }
 
@@ -2327,12 +2421,26 @@ void updateSms()
         updateSmsSend();
         return;
     }
-    if (phoneRinging || phoneMenu.busy()) return;
-    if (smsRefreshPending) refreshSms();
-    if (!smsMenu.ready()) return;
-    drainModemInput();
+    if (phoneRinging || phoneMenu.busy() || phoneVoiceStarted || phoneVoiceEnded) return;
+    const bool interactive = screen == Screen::Sms;
+    if (interactive && smsRefreshPending) {
+        refreshSms();
+        return;
+    }
+    if (!modemRailEnabled || !modemKeptForLte || diagnostics.sim != "READY" ||
+        (interactive && !smsMenu.showingInbox())) return;
     const uint32_t age = millis() - lastSmsRefresh;
-    if (smsMenu.showingInbox() && (age >= 20000 || (smsInboxDirty && age >= 1000))) refreshSmsInbox();
+    if (!smsMenu.ready()) {
+        if (lastSmsRefresh && age < 15000) return;
+        lastSmsRefresh = millis();
+        configureSmsLine();
+        if (!smsMenu.ready() || phoneRinging) return;
+    } else {
+        const bool periodicScan = (interactive || !smsIndicationsReady) && age >= (interactive ? 20000 : 60000);
+        const bool dirty = smsInboxDirty && age >= (smsInboxRetry ? 15000 : 1000);
+        if (!periodicScan && !dirty) return;
+    }
+    refreshSmsInbox(interactive);
 }
 
 void handleSmsAction(SmsMenu::Action action, InputSource source)
@@ -2406,6 +2514,9 @@ Screen settingsSubpage()
     if (settings.audioSelected()) {
         return Screen::AudioSettings;
     }
+    if (settings.notificationsSelected()) {
+        return Screen::Notifications;
+    }
     return settings.weatherSelected() ? Screen::WeatherPlace : Screen::Ntp;
 }
 
@@ -2469,6 +2580,10 @@ void handleKey(Keypad::Key key, InputSource source)
         if (ntpMenu.handleKey(key, heldShiftKeys != 0)) {
             showScreen(Screen::Settings, source);
         }
+        return;
+    }
+    if (screen == Screen::Notifications) {
+        if (notifications.handleKey(ch)) showScreen(Screen::Settings, source);
         return;
     }
     if (screen == Screen::ManualClock) {
@@ -2704,9 +2819,11 @@ void handleTouch()
     }
     switch (screen) {
     case Screen::Home: {
-        if (keypadReady && LockButton.contains(touch.x, touch.y)) {
-            showScreen(Screen::Locked, InputSource::Touch);
-            break;
+        for (unsigned i = 0; i < displayedNotifications.size(); ++i) {
+            if (!displayedNotifications[i] || !NotificationSlots[i].contains(touch.x, touch.y)) continue;
+            showScreen(NotificationScreens[i], InputSource::Touch);
+            if (screen == Screen::Phone) phoneMenu.openRecents();
+            return;
         }
         if (PreviousApps.contains(touch.x, touch.y) || NextApps.contains(touch.x, touch.y)) {
             browseApps(PreviousApps.contains(touch.x, touch.y) ? -1 : 1);
@@ -2732,6 +2849,9 @@ void handleTouch()
         if (ntpMenu.handleTap(touch.x, touch.y)) {
             showScreen(Screen::Settings, InputSource::Touch);
         }
+        break;
+    case Screen::Notifications:
+        if (notifications.handleTap(touch.x, touch.y)) showScreen(Screen::Settings, InputSource::Touch);
         break;
     case Screen::ManualClock:
         if (manualClockMenu.handleTap(touch.x, touch.y)) {
@@ -2875,6 +2995,9 @@ void pollInputs()
                 const char key = ch == 127 ? Keypad::Delete : static_cast<char>(smsMenu.editing() ? raw : ch);
                 handleKey({key, key, key}, InputSource::Usb);
             }
+        } else if (screen == Screen::Notifications) {
+            if (ch == '?') notifications.printStatus();
+            else if (ch > 0) handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
         } else if (screen == Screen::Cellular || (screen == Screen::Diagnostics && ch == 'l')) {
             handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
         } else if (screen == Screen::Diagnostics && ch == 'm') {
@@ -2928,7 +3051,7 @@ void pollInputs()
             Weather::printSource();
         } else if (ch == ' ' && !editingText()) {
             handleKey({' ', 0, 0}, InputSource::Usb);
-        } else if (screen == Screen::Locked) {
+        } else if (screen == Screen::Locked && ch != 'b') {
             if (ch == Keypad::Unlock) {
                 handleKey({Keypad::Unlock, 0, 0}, InputSource::Usb);
             } else if (ch == 'i') {
@@ -3010,8 +3133,10 @@ void setup()
     homeLayout.begin();
     DeviceClock::begin();
     audio.begin();
+    notifications.begin();
     Contacts::begin();
     phoneHistory.begin();
+    smsMenu.begin();
     TouchInput::begin();
     startSharedSpi();
     CardRecordings::mount();
@@ -3054,8 +3179,16 @@ void loop()
     if (powerOffChoice == PowerOffChoice::Shutdown) powerOff();
     if (cellularRefreshPending) refreshCellular();
     if (phoneRefreshPending) refreshPhone();
-    if (screen == Screen::Sms) updateSms();
     updatePhone();
+    updateSms();
+    const uint32_t receivedTexts = MeshRadio::receivedTextCount();
+    if (receivedTexts != noticedMeshTexts) {
+        noticedMeshTexts = receivedTexts;
+        notifications.receive(NotificationSettings::Source::LoRa);
+    }
+    if (screen != Screen::Locked || !lockSleep.powerSaving) {
+        notifications.update(phoneMenu.call() == PhoneMenu::Call::Incoming, phoneMenu.busy() || modemAudioRouted);
+    }
     updateModemTime();
     weatherMenu.update();
     webReader.update();
@@ -3074,6 +3207,9 @@ void loop()
         redraw = true;
     }
     if (settings.takeRedraw() && screen == Screen::Settings) {
+        redraw = true;
+    }
+    if (notifications.takeRedraw() && screen == Screen::Notifications) {
         redraw = true;
     }
     if (ntpMenu.takeRedraw() && screen == Screen::Ntp) {

@@ -41,6 +41,7 @@ struct Message {
     bool direct;
     bool encrypted;
     bool reaction;
+    bool unread;
     char text[MeshPacket::MaxFrame + 1];
 };
 
@@ -57,6 +58,9 @@ uint8_t slotCount(Preset preset);
 const char* status();
 void printStatus();
 unsigned messageCount();
+unsigned unreadCount();
+uint32_t receivedTextCount();
+void markRead(unsigned offset);
 uint32_t revision();
 const Message* message(unsigned offset);
 void senderName(uint32_t from, char* text, size_t length);

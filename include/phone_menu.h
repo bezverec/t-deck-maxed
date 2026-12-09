@@ -14,6 +14,7 @@ public:
 
     explicit PhoneMenu(PhoneHistory& history) : history_(history) {}
     void open(const char* number = "");
+    void openRecents();
     void setLine(Line line);
     void setCall(Call call, const char* number = "");
     void setNotice(const char* notice);

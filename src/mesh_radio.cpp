@@ -49,6 +49,7 @@ uint32_t rxFrames = 0;
 uint32_t crcErrors = 0;
 uint32_t sent = 0;
 uint32_t changes = 0;
+uint32_t receivedTexts = 0;
 uint32_t nextTx = 0;
 uint32_t txDeadline = 0;
 uint32_t txStartedAt = 0;
@@ -307,6 +308,8 @@ void rememberMessage(const MeshPacket::Header& header, const MeshPacket::Receive
     incoming.direct = header.to == localNode;
     incoming.encrypted = header.encryptedDirect();
     incoming.reaction = packet.reaction;
+    incoming.unread = !packet.reaction;
+    if (incoming.unread) ++receivedTexts;
     strlcpy(incoming.text, packet.text, sizeof(incoming.text));
     ++changes;
     // Keep received message contents out of the serial log.
@@ -854,6 +857,23 @@ void printStatus()
 unsigned messageCount()
 {
     return messages;
+}
+
+unsigned unreadCount()
+{
+    unsigned count = 0;
+    for (unsigned i = 0; i < messages; ++i) count += message(i)->unread;
+    return count;
+}
+
+uint32_t receivedTextCount()
+{
+    return receivedTexts;
+}
+
+void markRead(unsigned offset)
+{
+    if (offset < messages) inbox[(newest + InboxSize - offset) % InboxSize].unread = false;
 }
 
 uint32_t revision()

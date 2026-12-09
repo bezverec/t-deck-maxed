@@ -197,6 +197,7 @@ bool DeviceSettings::save()
 
 bool DeviceSettings::enableMotor()
 {
+    if (motorReady_) return true;
     if (!BoardIO::setExpanderOutput(Board::MotorEnable, true)) {
         return false;
     }
@@ -217,7 +218,7 @@ bool DeviceSettings::disableMotor()
         motor_.stop();
         motor_.setMode(Standby);
     }
-    playing_ = testing_ = motorReady_ = false;
+    playing_ = testing_ = notifying_ = motorReady_ = false;
     return BoardIO::setExpanderOutput(Board::MotorEnable, false);
 }
 
@@ -240,7 +241,7 @@ void DeviceSettings::setVibrations(bool enabled)
         notice_ = "";
         if (enabled) {
             playFeedback();
-        } else if (!disableMotor()) {
+        } else if (!notifying_ && !disableMotor()) {
             notice_ = "Could not cut motor power.";
         }
     }
@@ -249,7 +250,7 @@ void DeviceSettings::setVibrations(bool enabled)
 
 bool DeviceSettings::playEffect(uint8_t waveform, bool test)
 {
-    if (!values_.vibrations || !motorReady_) {
+    if (!motorReady_) {
         return false;
     }
     if (playing_) {
@@ -277,7 +278,27 @@ bool DeviceSettings::playEffect(uint8_t waveform, bool test)
 
 void DeviceSettings::playFeedback()
 {
-    playEffect(FeedbackEffect, false);
+    if (values_.vibrations) playEffect(FeedbackEffect, false);
+}
+
+bool DeviceSettings::playNotificationVibration(bool call)
+{
+    if (playing_ || !enableMotor()) return false;
+    notifying_ = playEffect(call ? TestEffect : FeedbackEffect, false);
+    return notifying_;
+}
+
+void DeviceSettings::stopNotificationVibration()
+{
+    if (!notifying_) return;
+    if (!values_.vibrations) {
+        disableMotor();
+    } else {
+        motor_.stop();
+        motor_.setMode(Standby);
+        playing_ = notifying_ = false;
+    }
+    Serial.println("Alert motor | stopped");
 }
 
 void DeviceSettings::update()
@@ -295,8 +316,9 @@ void DeviceSettings::update()
     }
 
     const bool wasTest = testing_;
-    playing_ = testing_ = false;
-    if (go < 0) {
+    const bool wasNotification = notifying_;
+    playing_ = testing_ = notifying_ = false;
+    if (go < 0 || !values_.vibrations) {
         disableMotor();
     } else {
         if (!complete) {
@@ -309,6 +331,7 @@ void DeviceSettings::update()
         Serial.println(notice_);
         redraw_ = true;
     }
+    if (wasNotification) Serial.println(complete ? "Alert motor | complete" : "Alert motor | interrupted");
 }
 
 int DeviceSettings::firstRowOnPage() const
@@ -462,7 +485,7 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
     constexpr int Left = 12;
     const char* labels[] = {"Display light", "Keyboard light", "Vibrations", "Test vibration",
                             "Time mode", "NTP servers", "Weather place", "Lock mode", "Audio", "LoRa",
-                            "Tile order", "GPS", "GPS on lock", "Set date/time", "Wi-Fi", "Mobile data"};
+                            "Tile order", "GPS", "GPS on lock", "Set date/time", "Wi-Fi", "Mobile data", "Notifications"};
     const String values[] = {
         String(values_.display) + "%",
         String(values_.keyboard) + "%",
@@ -480,6 +503,7 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
         "Set",
         values_.wifiEnabled ? "On" : "Off",
         values_.mobileDataEnabled ? "On" : "Off",
+        "Open",
     };
 
     display.setTextSize(1);
