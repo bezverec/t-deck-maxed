@@ -7,6 +7,8 @@
 #include <driver/rtc_io.h>
 #include <esp_sleep.h>
 #include <esp_timer.h>
+#include <lwip/ip4_addr.h>
+#include <lwip/ip6_addr.h>
 #include <soc/usb_serial_jtag_reg.h>
 #include <soc/usb_serial_jtag_struct.h>
 #include <soc/rtc_cntl_reg.h>
@@ -30,6 +32,7 @@
 #include "mesh_radio.h"
 #include "ntp_menu.h"
 #include "power_status.h"
+#include "sim_pin_menu.h"
 #include "touch_buttons.h"
 #include "ui_layout.h"
 #include "weather.h"
@@ -46,6 +49,8 @@ Adafruit_TCA8418 keypad;
 bool keypadReady = false;
 bool keypadWakeReady = false;
 bool modemRailEnabled = false;
+bool modemKeptForLte = false;
+uint32_t lastLteRead = 0;
 uint64_t heldShiftKeys = 0;
 bool spaceHeld = false;
 WifiMenu wifi;
@@ -61,9 +66,10 @@ ContactsMenu contactsMenu;
 HomeLayout homeLayout;
 WebReader webReader;
 NetworkDiagnostics networkDiagnostics;
+SimPinMenu simPinMenu;
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
                     Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
-                    ManualClock, NetworkDiagnostics, PowerOff, Locked };
+                    ManualClock, NetworkDiagnostics, SimPin, Cellular, PowerOff, Locked };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 enum class PowerOffChoice { Cancel, Confirm, Shutdown };
 Screen screen = Screen::Home;
@@ -85,11 +91,16 @@ constexpr int HomeValueTextSize = 3;
 constexpr int LockClockTop = 48;
 constexpr int LockClockHeight = 80;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.29.00";
+constexpr char FirmwareVersion[] = "v00.31.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect LockButton{70, 5, 58, 28};
-constexpr Ui::Rect RefreshButton{12, 246, 104, 34};
-constexpr Ui::Rect NetworkTestsButton{124, 246, 104, 34};
+constexpr Ui::Rect RefreshButton{12, 246, 68, 34};
+constexpr Ui::Rect NetworkTestsButton{86, 246, 68, 34};
+constexpr Ui::Rect CellularButton{160, 246, 68, 34};
+constexpr Ui::Rect CellularAuto{12, 208, 104, 35};
+constexpr Ui::Rect CellularLte{124, 208, 104, 35};
+constexpr Ui::Rect CellularBack{12, 266, 104, 35};
+constexpr Ui::Rect CellularRefresh{124, 266, 104, 35};
 constexpr Ui::Rect PowerOffCancel{12, 229, 104, 36};
 constexpr Ui::Rect PowerOffConfirm{124, 229, 104, 36};
 using Home::AppCount;
@@ -111,9 +122,16 @@ struct Status {
     String modem = "Not checked";
     String sim = "-";
     String lte = "-";
+    const char* radio = "-";
+    bool lteRegistered = false;
 };
 
 Status diagnostics;
+enum class CellularMode { Unknown = -1, Auto = 2, Gsm = 13, Lte = 38 };
+CellularMode cellularMode = CellularMode::Unknown;
+const char* cellularNotice = "";
+String cellularAddress;
+bool cellularRefreshPending = false;
 Gps::Reading displayedGps{Gps::State::Starting, 0, 0, 0};
 uint32_t lastGpsRefresh = 0;
 DeviceClock::Reading displayedClock{};
@@ -149,8 +167,10 @@ struct AtReply {
     String error;
 };
 
+enum class AtResponse { Normal, Shutdown, Private };
+
 AtReply queryModem(const char* command, uint32_t timeoutMs, const char* prefix = nullptr,
-                   bool waitForShutdown = false)
+                   AtResponse responseMode = AtResponse::Normal, const char* pin = nullptr)
 {
     AtReply reply;
     String line;
@@ -159,6 +179,7 @@ AtReply queryModem(const char* command, uint32_t timeoutMs, const char* prefix =
         Serial1.read();
     }
     Serial1.print(command);
+    if (pin) Serial1.print(pin);
     Serial1.write('\r');
 
     const uint32_t started = millis();
@@ -182,7 +203,7 @@ AtReply queryModem(const char* command, uint32_t timeoutMs, const char* prefix =
         if (!overflow && line.length()) {
             line.trim();
             reply.acknowledged |= line == "OK";
-            const bool complete = waitForShutdown ?
+            const bool complete = responseMode == AtResponse::Shutdown ?
                 line == "POWERD DOWN" || line == "POWERED DOWN" ||
                 line == "POWER DOWN" || line == "NORMAL POWER DOWN" : line == "OK";
             if (complete) {
@@ -201,10 +222,11 @@ AtReply queryModem(const char* command, uint32_t timeoutMs, const char* prefix =
         line = "";
         overflow = false;
     }
-    const char* response = reply.ok ? "OK" : !reply.error.isEmpty() ? reply.error.c_str() :
-                           reply.acknowledged ? "OK (no shutdown report)" : "timeout";
-    Serial.printf("%s -> %s %s\n", command, response,
-                  reply.ok ? reply.value.c_str() : "");
+    if (responseMode != AtResponse::Private && !pin) {
+        const char* response = reply.ok ? "OK" : !reply.error.isEmpty() ? reply.error.c_str() :
+                               reply.acknowledged ? "OK (no shutdown report)" : "timeout";
+        Serial.printf("%s -> %s %s\n", command, response, reply.ok ? reply.value.c_str() : "");
+    }
     return reply;
 }
 
@@ -224,6 +246,7 @@ bool probeModem()
     if (queryModem("AT", 1200).ok) {
         return true;
     }
+    if (modemKeptForLte) return false;
     if (!BoardIO::writeExpanderPin(Board::ModemPowerKey, true)) {
         return false;
     }
@@ -248,6 +271,9 @@ void cutModemSupply()
         return;
     }
     modemRailEnabled = false;
+    modemKeptForLte = false;
+    cellularMode = CellularMode::Unknown;
+    cellularAddress = "";
     Serial1.end();
     pinMode(Board::ModemRx, INPUT);
     pinMode(Board::ModemTx, INPUT);
@@ -256,7 +282,7 @@ void cutModemSupply()
 
 void shutdownModem()
 {
-    const AtReply shutdown = queryModem("AT+CPOF", 9000, nullptr, true);
+    const AtReply shutdown = queryModem("AT+CPOF", 9000, nullptr, AtResponse::Shutdown);
     bool stopped = shutdown.ok;
     if (!stopped && shutdown.acknowledged && shutdown.error.isEmpty()) {
         // Some modem revisions acknowledge shutdown without sending a final
@@ -293,16 +319,32 @@ const char* lteRegistration(int code)
     }
 }
 
-bool checkModem(Status& status)
+bool simMayStillBeInitialising(const AtReply& reply)
 {
-    if (!probeModem()) {
-        status.modem = modemRailEnabled ? "No AT reply" : "Power control failed";
-        return false;
+    if (reply.ok) return false;
+    int number = 0;
+    if (sscanf(reply.error.c_str(), "+CME ERROR: %d", &number) == 1) {
+        return number == 13 || number == 14;
     }
-    status.modem = "AT OK";
+    return reply.error.equalsIgnoreCase("+CME ERROR: SIM FAILURE") ||
+           reply.error.equalsIgnoreCase("+CME ERROR: SIM BUSY");
+}
 
-    queryModem("AT+CMEE=1", 1500);
-    const AtReply sim = queryModem("AT+CPIN?", 9000, "+CPIN:");
+void readSimStatus(Status& status)
+{
+    AtReply sim = queryModem("AT+CPIN?", 9000, "+CPIN:");
+    // The A7682E can answer AT before it can read the SIM.
+    constexpr uint32_t SimRetryDelayMs = 3000;
+    constexpr unsigned SimRetries = 2;
+    for (unsigned retry = 0; retry < SimRetries && simMayStillBeInitialising(sim); ++retry) {
+        const uint32_t started = millis();
+        while (millis() - started < SimRetryDelayMs) {
+            Gps::update();
+            MeshRadio::poll();
+            delay(10);
+        }
+        sim = queryModem("AT+CPIN?", 9000, "+CPIN:");
+    }
     if (!sim.ok || sim.value.isEmpty()) {
         String error = sim.error;
         error.toUpperCase();
@@ -310,22 +352,96 @@ bool checkModem(Status& status)
                            error == "+CME ERROR: SIM NOT INSERTED";
         status.sim = noSim ? "Not inserted" : "Unavailable";
         status.lte = noSim ? "SIM required" : "SIM status unavailable";
-        return true;
+        return;
     }
     status.sim = sim.value;
-    if (sim.value != "READY") {
-        status.lte = "Waiting for SIM";
-        return true;
-    }
+    status.lte = sim.value == "READY" ? "Checking registration" : "Waiting for SIM";
+}
 
-    const AtReply network = queryModem("AT+CEREG?", 9000, "+CEREG:");
-    int mode;
-    int registration;
+void readLteRegistration(Status& status)
+{
+    const AtReply network = queryModem("AT+CEREG?", 1500, "+CEREG:");
+    int mode = 0;
+    int registration = 0;
+    status.lteRegistered = false;
     if (network.ok && sscanf(network.value.c_str(), "%d , %d", &mode, &registration) == 2) {
         status.lte = lteRegistration(registration);
-        return true;
+        status.lteRegistered = registration == 1 || registration == 5;
+    } else {
+        status.lte = "Registration unavailable";
     }
-    status.lte = "Registration unavailable";
+
+    const AtReply radio = queryModem("AT+CNSMOD?", 1500, "+CNSMOD:");
+    int technology;
+    if (!radio.ok || sscanf(radio.value.c_str(), "%d , %d", &mode, &technology) != 2) {
+        status.radio = "Unavailable";
+    } else {
+        switch (technology) {
+        case 0: status.radio = "No service"; break;
+        case 1: status.radio = "GSM (2G)"; break;
+        case 2: status.radio = "GPRS (2G)"; break;
+        case 3: status.radio = "EDGE (2G)"; break;
+        case 8: status.radio = "LTE (4G)"; break;
+        default: status.radio = "Unknown"; break;
+        }
+    }
+    lastLteRead = millis();
+}
+
+const char* cellularModeLabel()
+{
+    switch (cellularMode) {
+    case CellularMode::Auto: return "Auto";
+    case CellularMode::Gsm: return "GSM only";
+    case CellularMode::Lte: return "LTE only";
+    default: return "Unknown";
+    }
+}
+
+CellularMode readCellularMode()
+{
+    const auto reply = queryModem("AT+CNMP?", 1500, "+CNMP:");
+    if (!reply.ok) return CellularMode::Unknown;
+    if (reply.value == "2") return CellularMode::Auto;
+    if (reply.value == "13") return CellularMode::Gsm;
+    if (reply.value == "38") return CellularMode::Lte;
+    return CellularMode::Unknown;
+}
+
+String readCellularAddress()
+{
+    if (!diagnostics.lteRegistered) return {};
+    const auto active = queryModem("AT+CGACT?", 1500, "+CGACT: 1,");
+    if (!active.ok || active.value != "1") return {};
+    const auto reply = queryModem("AT+CGPADDR=1", 1500, "+CGPADDR:", AtResponse::Private);
+    if (!reply.ok) return {};
+
+    // The requested context can return both IPv4 and IPv6. Prefer IPv4 when present.
+    String ipv6;
+    for (int comma = reply.value.indexOf(','); comma >= 0;) {
+        const int next = reply.value.indexOf(',', comma + 1);
+        String field = next < 0 ? reply.value.substring(comma + 1) : reply.value.substring(comma + 1, next);
+        field.trim();
+        if (field.startsWith("\"") && field.endsWith("\"")) field = field.substring(1, field.length() - 1);
+        ip4_addr_t v4{};
+        ip6_addr_t v6{};
+        if (ip4addr_aton(field.c_str(), &v4) && !ip4_addr_isany_val(v4)) return field;
+        if (ip6addr_aton(field.c_str(), &v6) && !ip6_addr_isany_val(v6)) ipv6 = field;
+        comma = next;
+    }
+    return ipv6;
+}
+
+bool checkModem(Status& status)
+{
+    if (!probeModem()) {
+        status.modem = modemRailEnabled ? "No AT reply" : "Power control failed";
+        return false;
+    }
+    status.modem = "AT OK";
+    queryModem("AT+CMEE=1", 1500);
+    readSimStatus(status);
+    if (status.sim == "READY") readLteRegistration(status);
     return true;
 }
 
@@ -453,6 +569,8 @@ const char* screenName(Screen page)
     case Screen::Wifi: return "Wi-Fi";
     case Screen::Diagnostics: return "Diagnostics";
     case Screen::NetworkDiagnostics: return "Network tests";
+    case Screen::SimPin: return "Unlock SIM";
+    case Screen::Cellular: return "Cellular";
     case Screen::Settings: return "Settings";
     case Screen::Ntp: return "NTP servers";
     case Screen::ManualClock: return "Set date/time";
@@ -603,6 +721,7 @@ void drawHeader()
         display.drawTriangle(15, 19, 23, 12, 31, 19, GxEPD_BLACK);
         display.drawRect(17, 19, 13, 9, GxEPD_BLACK);
         const bool compact = screen == Screen::Diagnostics || screen == Screen::NetworkDiagnostics ||
+                             screen == Screen::SimPin || screen == Screen::Cellular ||
                              screen == Screen::Ntp ||
                              screen == Screen::WeatherPlace || screen == Screen::Radio ||
                              screen == Screen::AudioSettings || screen == Screen::MeshSettings ||
@@ -862,10 +981,11 @@ void drawHome()
 void drawDiagnostics()
 {
     display.setTextSize(1);
-    drawLine(53, "A7682E: " + diagnostics.modem);
-    drawLine(68, "SIM: " + diagnostics.sim);
-    drawLine(83, "LTE: " + diagnostics.lte);
-    drawLine(98, String("LoRa: ") + MeshRadio::status());
+    drawLine(50, "A7682E: " + diagnostics.modem);
+    drawLine(62, "SIM: " + diagnostics.sim);
+    drawLine(74, "LTE: " + diagnostics.lte);
+    drawLine(86, String("Radio: ") + diagnostics.radio);
+    drawLine(100, String("LoRa: ") + MeshRadio::status());
     if (power.currentKnown) {
         display.setCursor(12, 116);
         display.printf("Battery avg: %+d mA", power.averageCurrentMa);
@@ -891,8 +1011,35 @@ void drawDiagnostics()
     drawLine(232, String("Time: ") + DeviceClock::sourceLabel(displayedClock.source));
     Ui::button(display, RefreshButton, "Run tests");
     Ui::button(display, NetworkTestsButton, "Network");
+    const bool pinRequired = diagnostics.sim == "SIM PIN";
+    Ui::button(display, CellularButton, pinRequired ? "Unlock SIM" : "Cellular");
     drawLine(287, CardRecordings::mounted() ? "microSD: Mounted" : "microSD: Card unavailable");
-    drawLine(305, "R Run tests   C Network   H Home");
+    drawLine(305, pinRequired ? "R Tests   C Network   S Unlock SIM" : "R Tests   C Network   L Cellular");
+}
+
+void drawCellular()
+{
+    display.setTextSize(1);
+    drawLine(53, "SIM: " + diagnostics.sim);
+    drawLine(71, String("Mode: ") + cellularModeLabel());
+    drawLine(89, String("Radio: ") + diagnostics.radio);
+    drawLine(107, "LTE: " + diagnostics.lte);
+    drawLine(133, "LTE data address");
+    if (cellularAddress.isEmpty()) {
+        drawLine(150, "None assigned");
+    } else {
+        drawLine(150, cellularAddress.substring(0, 36));
+        if (cellularAddress.length() > 36) drawLine(164, cellularAddress.substring(36));
+    }
+    drawLine(189, cellularNotice);
+    if (diagnostics.sim == "READY" && modemRailEnabled) {
+        Ui::button(display, CellularAuto, "A Auto", cellularMode == CellularMode::Auto);
+        Ui::button(display, CellularLte, "L LTE only", cellularMode == CellularMode::Lte);
+        drawLine(249, "The modem saves the selected mode.");
+    }
+    Ui::button(display, CellularBack, "Back");
+    Ui::button(display, CellularRefresh, "Refresh");
+    drawLine(308, "Del Back   Enter Refresh");
 }
 
 void drawPowerOff()
@@ -952,6 +1099,8 @@ void renderIfNeeded()
             case Screen::Wifi: wifi.draw(display); break;
             case Screen::Diagnostics: drawDiagnostics(); break;
             case Screen::NetworkDiagnostics: networkDiagnostics.draw(display); break;
+            case Screen::SimPin: simPinMenu.draw(display); break;
+            case Screen::Cellular: drawCellular(); break;
             case Screen::Settings: settings.draw(display); break;
             case Screen::Ntp: ntpMenu.draw(display); break;
             case Screen::ManualClock: manualClockMenu.draw(display); break;
@@ -1030,20 +1179,129 @@ void updateGpsDiagnostics()
     }
 }
 
-void refreshDiagnostics()
+void reportDiagnostics()
+{
+    updateStatusBar(true);
+    Serial.printf("Diagnostics | A7682E: %s | SIM: %s | LTE: %s | Radio: %s | LoRa: %s | Keypad: %s | Display: %dx%d\n",
+                  diagnostics.modem.c_str(), diagnostics.sim.c_str(), diagnostics.lte.c_str(), diagnostics.radio, MeshRadio::status(),
+                  keypadReady ? "OK" : "unavailable", display.width(), display.height());
+    if (screen == Screen::Diagnostics || screen == Screen::Cellular) {
+        redraw = true;
+    }
+}
+
+bool modemSupplyAlreadyOn()
+{
+    constexpr uint8_t railBit = 1U << (Board::ModemPower % 8);
+    constexpr uint8_t port = Board::ModemPower / 8;
+    const int direction = BoardIO::readRegister(Board::ExpanderAddress, 0x06 + port);
+    const int output = BoardIO::readRegister(Board::ExpanderAddress, 0x02 + port);
+    return direction >= 0 && output >= 0 && !(direction & railBit) && (output & railBit);
+}
+
+void refreshDiagnostics(bool preserveLiveModem = false)
+{
+    Status status;
+    if (checkModem(status)) {
+        // A warm ESP32 restart can leave the A7682E and its unlocked SIM running.
+        modemKeptForLte |= preserveLiveModem && status.sim == "READY";
+        if (!modemKeptForLte) shutdownModem();
+    }
+    diagnostics = status;
+    reportDiagnostics();
+}
+
+void printCellularDetails()
 {
     Status status;
     const bool modemResponded = checkModem(status);
-    if (modemResponded) {
+    if (status.sim == "READY") {
+        modemKeptForLte = true;
+        queryModem("AT+CEER", 1500, "+CEER:");
+        queryModem("AT+CFUN?", 1500, "+CFUN:");
+        queryModem("AT+COPS?", 1500, "+COPS:");
+        queryModem("AT+CSQ", 1500, "+CSQ:");
+        queryModem("AT+CNMP?", 1500, "+CNMP:");
+        queryModem("AT+CNBP?", 1500, "+CNBP:");
+        queryModem("AT+CREG?", 1500, "+CREG:");
+        queryModem("AT+CEREG=?", 1500, "+CEREG:");
+    } else if (modemResponded && !modemKeptForLte) {
         shutdownModem();
     }
     diagnostics = status;
-    updateStatusBar(true);
-    Serial.printf("Diagnostics | A7682E: %s | LTE: %s | LoRa: %s | Keypad: %s | Display: %dx%d\n",
-                  status.modem.c_str(), status.lte.c_str(), MeshRadio::status(),
-                  keypadReady ? "OK" : "unavailable", display.width(), display.height());
-    if (screen == Screen::Diagnostics) {
+    reportDiagnostics();
+}
+
+void reportCellular()
+{
+    Serial.printf("Cellular | Mode: %s | LTE: %s | Address: %s\n", cellularModeLabel(), diagnostics.lte.c_str(),
+                  cellularAddress.isEmpty() ? "none" : "assigned");
+    redraw = true;
+}
+
+void refreshCellular()
+{
+    cellularRefreshPending = false;
+    cellularAddress = "";
+    cellularMode = CellularMode::Unknown;
+    cellularNotice = "";
+    Status status;
+    const bool modemResponded = checkModem(status);
+    diagnostics = status;
+    if (status.sim == "READY") {
+        modemKeptForLte = true;
+        cellularMode = readCellularMode();
+        cellularAddress = readCellularAddress();
+    } else if (modemResponded) {
+        if (!modemKeptForLte) shutdownModem();
+        cellularNotice = status.sim == "SIM PIN" ? "Unlock SIM in Diagnostics first." : "SIM unavailable.";
+    } else {
+        cellularNotice = "Modem unavailable.";
+    }
+    reportDiagnostics();
+    reportCellular();
+}
+
+void selectCellularMode(CellularMode requested)
+{
+    if (diagnostics.sim != "READY" || !modemRailEnabled || cellularRefreshPending) return;
+    cellularMode = readCellularMode();
+    if (cellularMode != requested) {
+        cellularNotice = "Changing mode...";
+        cellularAddress = "";
         redraw = true;
+        renderIfNeeded();
+        queryModem(requested == CellularMode::Lte ? "AT+CNMP=38" : "AT+CNMP=2", 10000);
+    }
+    refreshCellular();
+    if (cellularMode != requested) {
+        cellularNotice = "Could not confirm mode change.";
+        Serial.println("Cellular | Mode change unconfirmed");
+    }
+}
+
+void updateLteDiagnostics()
+{
+    constexpr uint32_t LteRefreshIntervalMs = 5000;
+    if (!modemKeptForLte || diagnostics.sim != "READY" ||
+        millis() - lastLteRead < LteRefreshIntervalMs) return;
+
+    const String previous = diagnostics.lte;
+    const char* previousRadio = diagnostics.radio;
+    readLteRegistration(diagnostics);
+    const bool changed = previous != diagnostics.lte || strcmp(previousRadio, diagnostics.radio) != 0;
+    if (changed) {
+        if (previous != diagnostics.lte && diagnostics.lte == "Registration denied") {
+            queryModem("AT+CEER", 1500, "+CEER:");
+        }
+        reportDiagnostics();
+    }
+    if (screen == Screen::Cellular) {
+        const String address = readCellularAddress();
+        if (changed || address != cellularAddress) {
+            cellularAddress = address;
+            reportCellular();
+        }
     }
 }
 
@@ -1211,6 +1469,8 @@ void showScreen(Screen next, InputSource source)
     if (screen == Screen::NetworkDiagnostics) {
         networkDiagnostics.close();
     }
+    if (screen == Screen::SimPin) simPinMenu.clear();
+    if (screen == Screen::Cellular) cellularRefreshPending = false;
     if (next == Screen::Settings) {
         settings.open(screen == Screen::Ntp || screen == Screen::WeatherPlace ||
                       screen == Screen::AudioSettings || screen == Screen::MeshSettings ||
@@ -1232,6 +1492,8 @@ void showScreen(Screen next, InputSource source)
         webReader.open();
     } else if (next == Screen::NetworkDiagnostics) {
         networkDiagnostics.open();
+    } else if (next == Screen::Cellular) {
+        cellularRefreshPending = true;
     } else if (next == Screen::PowerOff) {
         powerOffChoice = PowerOffChoice::Cancel;
     } else if (isMeshScreen(next)) {
@@ -1250,6 +1512,16 @@ void showScreen(Screen next, InputSource source)
     if (next == Screen::Locked) {
         lockSleep = {};
         lockSleep.powerSaving = settings.powerSaving();
+        if (lockSleep.powerSaving && modemRailEnabled) {
+            shutdownModem();
+            if (modemRailEnabled) cutModemSupply();
+            if (!modemRailEnabled) {
+                diagnostics.sim = "Run tests to check";
+                diagnostics.lte = "Modem powered off";
+                diagnostics.radio = "-";
+                diagnostics.lteRegistered = false;
+            }
+        }
         lockSleep.gpsPaused = settings.gpsEnabled() && (lockSleep.powerSaving || settings.gpsOffWhenLocked()) &&
                               Gps::suspend();
         MeshRadio::setSuspended(lockSleep.powerSaving);
@@ -1273,10 +1545,53 @@ void showScreen(Screen next, InputSource source)
     Serial.printf("UI | %s via %s\n", screenName(screen), sources[static_cast<int>(source)]);
 }
 
+void handleSimPinAction(SimPinMenu::Action action, InputSource source)
+{
+    if (action == SimPinMenu::Action::Cancel) {
+        showScreen(Screen::Diagnostics, source);
+    }
+    if (action != SimPinMenu::Action::Unlock) return;
+
+    simPinMenu.showNotice("Checking SIM...");
+    redraw = true;
+    renderIfNeeded();
+
+    Status status;
+    const bool modemResponded = checkModem(status);
+    const char* notice = "SIM state changed. Run tests.";
+    if (status.sim == "SIM PIN") {
+        // Disable UART echo before sending the secret, and never log this command or its reply.
+        if (queryModem("ATE0", 1500).ok) {
+            const AtReply unlock = queryModem("AT+CPIN=", 9000, nullptr, AtResponse::Private, simPinMenu.pin());
+            simPinMenu.clear();
+            readSimStatus(status);
+            if (status.sim == "READY") readLteRegistration(status);
+            notice = unlock.error == "+CME ERROR: 16" || unlock.error == "+CME ERROR:16" ||
+                     unlock.error.equalsIgnoreCase("+CME ERROR: incorrect password") ?
+                     "Incorrect PIN. Check before retry." : "PIN unconfirmed. Verify or retry.";
+        } else {
+            notice = "Modem setup failed. Try again.";
+        }
+    }
+    simPinMenu.clear();
+    diagnostics = status;
+    if (status.sim == "READY") {
+        modemKeptForLte = true;
+        reportDiagnostics();
+        showScreen(Screen::Diagnostics, source);
+        return;
+    }
+
+    if (modemResponded) shutdownModem();
+    reportDiagnostics();
+    if (status.sim == "SIM PUK") notice = "SIM needs PUK. Use your phone.";
+    simPinMenu.showNotice(notice);
+}
+
 bool editingText()
 {
     return (screen == Screen::Wifi && wifi.page() == WifiMenu::Page::Password) ||
-           screen == Screen::ManualClock ||
+           screen == Screen::ManualClock || screen == Screen::SimPin ||
            (screen == Screen::Ntp && ntpMenu.editing()) ||
            (screen == Screen::WeatherPlace && weatherMenu.editing()) ||
            (screen == Screen::Web && webReader.editing()) ||
@@ -1392,6 +1707,22 @@ void handleKey(Keypad::Key key, InputSource source)
         }
         return;
     }
+    if (screen == Screen::SimPin) {
+        if (source != InputSource::Usb || ch == 27) {
+            handleSimPinAction(simPinMenu.handleKey(key), source);
+        }
+        return;
+    }
+    if (screen == Screen::Cellular) {
+        if (ch == Keypad::Delete || ch == 27) {
+            showScreen(Screen::Diagnostics, source);
+        } else if (ch == 'a' || ch == 'l') {
+            selectCellularMode(ch == 'a' ? CellularMode::Auto : CellularMode::Lte);
+        } else if (ch == Keypad::Enter || ch == 'r') {
+            cellularRefreshPending = true;
+        }
+        return;
+    }
     if (isAudioScreen(screen)) {
         if (audio.handleKey(ch)) {
             showScreen(audioBackScreen(), source);
@@ -1475,6 +1806,10 @@ void handleKey(Keypad::Key key, InputSource source)
             refreshDiagnostics();
         } else if (ch == 'c') {
             showScreen(Screen::NetworkDiagnostics, source);
+        } else if (ch == 's' && diagnostics.sim == "SIM PIN") {
+            showScreen(Screen::SimPin, source);
+        } else if (ch == 'l') {
+            showScreen(Screen::Cellular, source);
         }
         return;
     }
@@ -1509,7 +1844,8 @@ void handleBezelBack()
     } else if (screen == Screen::Calculator) {
         showScreen(Screen::Home, source);
     } else if ((screen == Screen::Ntp || screen == Screen::WeatherPlace || screen == Screen::Web ||
-                screen == Screen::ManualClock || screen == Screen::NetworkDiagnostics) && editingText()) {
+                screen == Screen::ManualClock || screen == Screen::NetworkDiagnostics ||
+                screen == Screen::SimPin) && editingText()) {
         handleKey({27, 0, 0}, source);
     } else if (screen == Screen::Contacts && contactsMenu.editing()) {
         contactsMenu.handleKey(back, true);
@@ -1627,12 +1963,23 @@ void handleTouch()
             refreshDiagnostics();
         } else if (NetworkTestsButton.contains(touch.x, touch.y)) {
             showScreen(Screen::NetworkDiagnostics, InputSource::Touch);
+        } else if (CellularButton.contains(touch.x, touch.y)) {
+            showScreen(diagnostics.sim == "SIM PIN" ? Screen::SimPin : Screen::Cellular, InputSource::Touch);
         }
         break;
     case Screen::NetworkDiagnostics:
         if (networkDiagnostics.handleTap(touch.x, touch.y)) {
             showScreen(Screen::Diagnostics, InputSource::Touch);
         }
+        break;
+    case Screen::SimPin:
+        handleSimPinAction(simPinMenu.handleTap(touch.x, touch.y), InputSource::Touch);
+        break;
+    case Screen::Cellular:
+        if (CellularAuto.contains(touch.x, touch.y)) selectCellularMode(CellularMode::Auto);
+        else if (CellularLte.contains(touch.x, touch.y)) selectCellularMode(CellularMode::Lte);
+        else if (CellularBack.contains(touch.x, touch.y)) showScreen(Screen::Diagnostics, InputSource::Touch);
+        else if (CellularRefresh.contains(touch.x, touch.y)) cellularRefreshPending = true;
         break;
     case Screen::Locked: break;
     }
@@ -1689,6 +2036,12 @@ void pollInputs()
             }
         } else if (screen == Screen::PowerOff) {
             if (ch > 0) handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
+        } else if (screen == Screen::Cellular || (screen == Screen::Diagnostics && ch == 'l')) {
+            handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
+        } else if (screen == Screen::Diagnostics && ch == 'm') {
+            printCellularDetails();
+        } else if (screen == Screen::SimPin || (screen == Screen::Diagnostics && ch == 's')) {
+            handleKey({static_cast<char>(ch), 0, 0}, InputSource::Usb);
         } else if (screen == Screen::NetworkDiagnostics || (screen == Screen::Diagnostics && ch == 'c')) {
             if (ch > 0) {
                 const char key = ch == 127 ? Keypad::Delete : static_cast<char>(networkDiagnostics.editing() ? raw : ch);
@@ -1841,7 +2194,7 @@ void setup()
     updateClockDisplay(true);
     updateStatusBar(true);
     drawSplash();
-    refreshDiagnostics();
+    refreshDiagnostics(modemSupplyAlreadyOn());
     Serial.println("UI | Home at boot");
 }
 
@@ -1858,6 +2211,7 @@ void loop()
     pollInputs();
     handleTouch();
     if (powerOffChoice == PowerOffChoice::Shutdown) powerOff();
+    if (cellularRefreshPending) refreshCellular();
     weatherMenu.update();
     webReader.update();
     networkDiagnostics.update();
@@ -1901,6 +2255,9 @@ void loop()
     if (networkDiagnostics.takeRedraw() && screen == Screen::NetworkDiagnostics) {
         redraw = true;
     }
+    if (simPinMenu.takeRedraw() && screen == Screen::SimPin) {
+        redraw = true;
+    }
     const uint32_t meshRevision = MeshRadio::revision();
     if (meshRevision != displayedMeshRevision) {
         displayedMeshRevision = meshRevision;
@@ -1917,6 +2274,9 @@ void loop()
     }
     if (screen == Screen::Diagnostics) {
         updateGpsDiagnostics();
+    }
+    if (screen == Screen::Diagnostics || screen == Screen::Cellular) {
+        updateLteDiagnostics();
     }
     updateClockDisplay();
     updateStatusBar();

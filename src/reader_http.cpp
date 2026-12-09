@@ -14,7 +14,7 @@ extern "C" int esp_crt_verify_callback(void* context, mbedtls_x509_crt* cert, in
 
 namespace {
 constexpr uint32_t TimeoutMs = 8000;
-constexpr char Agent[] = "T-Deck-MAXed/0.29.00 (https://github.com/bezverec/t-deck-maxed)";
+constexpr char Agent[] = "T-Deck-MAXed/0.29.01 (https://github.com/bezverec/t-deck-maxed)";
 
 #ifndef MBEDTLS_HAVE_TIME_DATE
 std::array<int, 6> certificateTime(const mbedtls_x509_time& value)
