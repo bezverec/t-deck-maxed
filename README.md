@@ -168,6 +168,10 @@ Reactions appear below their original messages and do not increase the unread co
 
 The default public profile is **EU_868**, **MediumFast**, **869.525 MHz** (automatic slot or explicit slot 1), with the standard public key `AQ==`. Additional presets are **ShortFast**, **ShortSlow**, **MediumSlow**, **LongFast**, **LongMod**, and **LongSlow**. **Frequency slot** supports **Auto** and the valid numbered slots for the selected preset. Match both the preset and frequency slot to the other node. [Meshtastic radio settings](https://meshtastic.org/docs/overview/radio-settings/) · [Channel settings](https://meshtastic.org/docs/configuration/radio/channels/)
 
+To join a private group, open **Settings → LoRa → Private channel**, or press **C** in LoRa settings. Choose **Configure**, enter the channel name exactly as it appears on the other node, and enter its shared 16-byte or 32-byte key as Base64 or hexadecimal. Use a randomly generated key from your Meshtastic group. Configure the other node's channel as **Secondary**, match its region, modem preset and RF slot, and set **Use AEAD** to **Off** for AES-CTR compatibility. Both channels use the same radio profile. [Meshtastic channel configuration](https://meshtastic.org/docs/configuration/radio/channels/)
+
+In the LoRa composer, tap **Channel** or press **Mic** to switch between the public channel and the configured private channel. The destination appears above the message. Private group texts and reactions use the secondary key. Received private texts stay in the local inbox and are omitted from lock previews and microSD exports. Use **Remove** in Private channel settings to remove its key.
+
 Open **Settings → LoRa** to set the long and short device names, switch the radio or transmission on/off, and adjust the outgoing hop limit, minimum send gap, name announcement interval, transmit power, receiver gain, and lock preview. Leave with **Save/Back**, **Del**, or **H** to apply and save.
 
 The built-in antenna is selected by default. Choose **Antenna → Ext.** when an external 868 MHz antenna is attached. **Ignore MQTT** hides public packets marked as having passed through an MQTT gateway. **Radio details** shows the region, slot, frequency, bandwidth, spreading factor, coding rate, sync word, preamble, and antenna.
@@ -273,5 +277,5 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
    - Snake. Build our own grid-based game for the thumb keyboard, with a paced mode and redraws limited to the changed cells where possible.
    - Falling blocks (Tetris-inspired). Build our own puzzle game with an original set of pieces and scoring. Try a turn-based mode where each move or rotation also advances the fall by one row.
 7. LoRa and cellular. Public Meshtastic messages are available on the SX1262. Test A7682E registration, SMS, calls, and data with a SIM.
-   - Verify emoji reactions and their delivery with a second Meshtastic node. Add a private secondary channel with its own shared key, then extend per-channel settings and link diagnostics.
+   - Verify emoji reactions and the private secondary AES-CTR channel with a second Meshtastic node. Explore peer compatibility with AEAD, channel muting, and richer link diagnostics.
    - Phone. Use the local contacts to show the caller's name. Add calling by contact or number and verify answer, decline, and hang-up.

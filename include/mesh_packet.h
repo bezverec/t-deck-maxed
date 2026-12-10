@@ -14,6 +14,11 @@ constexpr uint32_t Broadcast = 0xffffffff;
 
 enum class Type : uint8_t { Text = 1, NodeInfo = 4, Routing = 5 };
 
+struct GroupKey {
+    uint8_t bytes[32]{};
+    uint8_t size = 0;
+};
+
 struct Header {
     uint32_t to;
     uint32_t from;
@@ -44,10 +49,12 @@ struct Received {
 };
 
 bool readHeader(const uint8_t* frame, size_t length, Header& header);
+bool validGroupKey(const GroupKey& key);
 bool decode(const uint8_t* frame, size_t length, const Header& header, const char* channel,
-            uint32_t localNode, Received& packet, const MeshCrypto::Key* directKey = nullptr);
+            uint32_t localNode, Received& packet, const MeshCrypto::Key* directKey = nullptr,
+            const GroupKey* groupKey = nullptr);
 size_t encodeText(uint8_t* frame, const char* channel, uint32_t from, uint32_t id,
-                  uint8_t hops, const char* text, uint32_t reactionTo = 0);
+                  uint8_t hops, const char* text, uint32_t reactionTo = 0, const GroupKey* groupKey = nullptr);
 size_t encodeDirect(uint8_t* frame, uint32_t from, uint32_t to, uint32_t id, uint8_t hops,
                     const char* text, const MeshCrypto::Key& key, uint32_t extraNonce, uint32_t reactionTo = 0);
 size_t encodeNodeInfo(uint8_t* frame, const char* channel, uint32_t from, uint32_t id,

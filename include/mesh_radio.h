@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mesh_packet.h"
+#include "mesh_channel.h"
 
 namespace MeshRadio {
 enum class Preset : uint8_t { MediumFast, LongFast, ShortFast, ShortSlow, MediumSlow, LongModerate, LongSlow, Count };
@@ -46,6 +47,7 @@ struct Message {
     uint32_t packetId;
     uint32_t peer;
     uint8_t slot;
+    uint32_t channelToken;
 };
 
 void beginIdentity();
@@ -55,6 +57,9 @@ void poll();
 void update();
 const Settings& settings();
 bool save(const Settings& settings);
+const MeshChannel::Secondary& secondary();
+bool saveSecondary(const char* name, const MeshPacket::GroupKey& key);
+bool removeSecondary();
 const char* channelName(Preset preset);
 Profile profile(Preset preset, uint8_t slot = 0);
 uint8_t slotCount(Preset preset);
@@ -76,7 +81,7 @@ void senderName(uint32_t from, char* text, size_t length);
 unsigned peerCount();
 uint32_t peerNode(unsigned index);
 bool peerPublicKey(uint32_t node, MeshCrypto::Key& key);
-const char* queueText(const char* text);
+const char* queueText(const char* text, uint32_t channelToken = 0);
 const char* queueDirect(uint32_t to, const MeshCrypto::Key& expectedKey, const char* text);
 const char* queueNodeInfo();
 const char* sendStatus();

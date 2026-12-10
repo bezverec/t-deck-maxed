@@ -135,11 +135,13 @@ void sms(FILE* file, const Sms::Inbox& inbox, unsigned count)
 
 void lora(FILE* file, unsigned count)
 {
-    for (unsigned i = 0; i < count && !ferror(file); ++i) {
+    const unsigned available = MeshRadio::messageCount();
+    for (unsigned i = 0, written = 0; i < available && written < count && !ferror(file); ++i) {
         const auto& message = *MeshRadio::message(i);
+        if (message.channelToken) continue;
         char sender[MeshPacket::MaxName + 1]{};
         MeshRadio::senderName(message.from, sender, sizeof(sender));
-        fprintf(file, "%s\n    {\"sender_id\":\"!%08lx\",\"sender\":", i ? "," : "",
+        fprintf(file, "%s\n    {\"sender_id\":\"!%08lx\",\"sender\":", written++ ? "," : "",
                 static_cast<unsigned long>(message.from));
         jsonString(file, sender);
         fputs(",\"preset\":", file);
@@ -208,7 +210,9 @@ Result save(Dataset dataset, const PhoneHistory& history, const Sms::Inbox* inbo
         result.limited = inbox->limited();
         break;
     case Dataset::LoRa:
-        result.records = MeshRadio::messageCount();
+        for (unsigned i = 0; i < MeshRadio::messageCount(); ++i) {
+            if (!MeshRadio::message(i)->channelToken) ++result.records;
+        }
         break;
     default: return result;
     }

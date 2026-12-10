@@ -16,6 +16,8 @@ constexpr Ui::Rect Back{12, 251, 99, 32};
 constexpr Ui::Rect Accept{129, 251, 99, 32};
 constexpr Ui::Rect SettingsBack{80, 237, 80, 31};
 constexpr Ui::Rect EmojiButton{162, 214, 66, 27};
+constexpr Ui::Rect ChannelButton{12, 214, 100, 27};
+constexpr Ui::Rect RemoveChannel{12, 199, 100, 30};
 constexpr Ui::Rect EmojiPrevious{12, 201, 60, 30};
 constexpr Ui::Rect EmojiNext{168, 201, 60, 30};
 constexpr Ui::Rect NewerMessage{12, 210, 68, 30};
@@ -146,6 +148,7 @@ void MeshMenu::open(bool settings)
     details_ = false;
     emojiPicker_ = false;
     sentView_ = false;
+    channelSetup_ = confirmRemoval_ = false;
     choosingPeer_ = false;
     row_ = first_ = 0;
     selected_ = 0;
@@ -161,6 +164,7 @@ bool MeshMenu::close()
         redraw_ = true;
         return false;
     }
+    if (editor_ == Editor::ChannelKey) memset(text_, 0, sizeof(text_));
     return true;
 }
 
@@ -212,6 +216,11 @@ void MeshMenu::adjust(int direction)
         details_ = redraw_ = true;
         Serial.println("Mesh | Radio details opened");
         return;
+    case PrivateChannel:
+        channelSetup_ = redraw_ = true;
+        notice_ = "";
+        Serial.println("Mesh | Private settings opened");
+        return;
     }
     changed_ = redraw_ = true;
 }
@@ -223,6 +232,51 @@ void MeshMenu::openEditor(Editor editor, const char* initial)
     emojiPicker_ = false;
     symbols_ = false;
     notice_ = "";
+    redraw_ = true;
+}
+
+void MeshMenu::startBroadcast()
+{
+    recipient_ = MeshPacket::Broadcast;
+    sendChannel_ = draftChannel_;
+    if (sendChannel_ && sendChannel_ != MeshRadio::secondary().token) {
+        compose_[0] = '\0';
+        sendChannel_ = draftChannel_ = 0;
+    }
+    openEditor(Editor::Message, compose_);
+}
+
+void MeshMenu::toggleChannel()
+{
+    const uint32_t token = MeshRadio::secondary().token;
+    if (!token || recipient_ != MeshPacket::Broadcast) return;
+    sendChannel_ = sendChannel_ ? 0 : token;
+    notice_ = "";
+    redraw_ = true;
+    Serial.println(sendChannel_ ? "Mesh | Compose | Private" : "Mesh | Compose | Public");
+}
+
+void MeshMenu::channelSetupKey(char key)
+{
+    if (key == Keypad::Delete || key == 27) {
+        if (confirmRemoval_) confirmRemoval_ = false;
+        else channelSetup_ = false;
+        notice_ = "";
+    } else if (confirmRemoval_) {
+        if (key == Keypad::Enter) {
+            if (MeshRadio::removeSecondary()) {
+                confirmRemoval_ = false;
+                notice_ = "Private channel removed";
+            } else {
+                notice_ = "Could not remove private channel";
+            }
+        }
+    } else if (key == 'c' || key == Keypad::Enter) {
+        openEditor(Editor::ChannelName, MeshRadio::secondary().name);
+    } else if (key == 'r' && MeshRadio::secondary().token) {
+        confirmRemoval_ = true;
+        notice_ = "";
+    }
     redraw_ = true;
 }
 
@@ -324,12 +378,33 @@ void MeshMenu::finishEditor()
     }
     if (!length) {
         notice_ = "Enter text first";
+    } else if (editor_ == Editor::ChannelName) {
+        if (!MeshChannel::validName(text_)) {
+            notice_ = "Use 1-11 chars, avoid reserved names";
+        } else {
+            strlcpy(channelName_, text_, sizeof(channelName_));
+            openEditor(Editor::ChannelKey, "");
+        }
+    } else if (editor_ == Editor::ChannelKey) {
+        MeshPacket::GroupKey key;
+        if (!MeshChannel::parseKey(text_, key)) {
+            notice_ = "Use a 16 or 32 byte private key";
+        } else if (!MeshRadio::saveSecondary(channelName_, key)) {
+            notice_ = "Could not save private channel";
+        } else {
+            memset(text_, 0, sizeof(text_));
+            editor_ = Editor::None;
+            notice_ = "Private channel saved";
+        }
+        memset(&key, 0, sizeof(key));
     } else if (editor_ == Editor::Message) {
         const bool direct = recipient_ != MeshPacket::Broadcast;
-        notice_ = direct ? MeshRadio::queueDirect(recipient_, recipientKey_, text_) : MeshRadio::queueText(text_);
+        notice_ = direct ? MeshRadio::queueDirect(recipient_, recipientKey_, text_) :
+                           MeshRadio::queueText(text_, sendChannel_);
         if (!notice_) {
             if (!direct) {
                 compose_[0] = '\0';
+                draftChannel_ = 0;
             }
             text_[0] = '\0';
             editor_ = Editor::None;
@@ -387,20 +462,26 @@ bool MeshMenu::handleKey(Keypad::Key key, bool shifted)
         }
         const size_t length = strlen(text_);
         const size_t limit = editor_ == Editor::Name ? MeshPacket::MaxName :
-                             editor_ == Editor::ShortName ? MeshPacket::MaxCallsign : MeshPacket::MaxText;
+                             editor_ == Editor::ShortName ? MeshPacket::MaxCallsign :
+                             editor_ == Editor::ChannelName ? MeshChannel::MaxName :
+                             editor_ == Editor::ChannelKey ? MeshChannel::MaxKeyInput : MeshPacket::MaxText;
         if (ch == Keypad::Enter) {
             finishEditor();
-        } else if (ch == Keypad::Delete && shifted) {
+        } else if ((ch == Keypad::Delete && shifted) || ch == 27) {
             if (editor_ == Editor::Message && recipient_ == MeshPacket::Broadcast) {
                 strlcpy(compose_, text_, sizeof(compose_));
+                draftChannel_ = sendChannel_;
             }
-            text_[0] = '\0';
+            memset(text_, 0, sizeof(text_));
             editor_ = Editor::None;
+            notice_ = "";
         } else if (ch == Keypad::Delete) {
             MeshText::eraseLast(text_);
         } else if (ch == Keypad::Sym && editor_ == Editor::Message) {
             emojiPicker_ = true;
             emojiSelection_ = 0;
+        } else if (ch == Keypad::Mic && editor_ == Editor::Message) {
+            toggleChannel();
         } else if (ch == Keypad::Alt || ch == Keypad::Sym) {
             symbols_ = !symbols_;
         } else {
@@ -414,11 +495,18 @@ bool MeshMenu::handleKey(Keypad::Key key, bool shifted)
         return false;
     }
 
+    if (channelSetup_) {
+        channelSetupKey(ch);
+        return false;
+    }
     if (ch == Keypad::Delete) {
         return true;
     }
     if (settings_) {
-        if (ch == 'q' && first_ > 0) {
+        if (ch == 'c') {
+            select(PrivateChannel);
+            adjust(0);
+        } else if (ch == 'q' && first_ > 0) {
             select(first_ - 1);
         } else if (ch == 'p' && first_ + VisibleRows < RowCount) {
             select(first_ + VisibleRows);
@@ -428,8 +516,7 @@ bool MeshMenu::handleKey(Keypad::Key key, bool shifted)
             adjust(ch == 'a' ? -1 : ch == 'd' ? 1 : 0);
         }
     } else if (ch == 'n' || ch == Keypad::Enter) {
-        recipient_ = MeshPacket::Broadcast;
-        openEditor(Editor::Message, compose_);
+        startBroadcast();
     } else if (ch == 'd') {
         openPeers();
     } else if (ch == 'i') {
@@ -495,11 +582,19 @@ bool MeshMenu::handleTap(int x, int y)
             redraw_ = true;
         } else if (editor_ == Editor::Message && EmojiButton.contains(x, y)) {
             handleKey({Keypad::Sym, 0, 0}, false);
+        } else if (editor_ == Editor::Message && ChannelButton.contains(x, y)) {
+            toggleChannel();
         } else if (Back.contains(x, y)) {
             handleKey({Keypad::Delete, Keypad::Delete, Keypad::Delete}, true);
         } else if (Accept.contains(x, y)) {
             finishEditor();
         }
+        return false;
+    }
+    if (channelSetup_) {
+        if (Back.contains(x, y)) channelSetupKey(Keypad::Delete);
+        else if (Accept.contains(x, y)) channelSetupKey(Keypad::Enter);
+        else if (RemoveChannel.contains(x, y)) channelSetupKey('r');
         return false;
     }
     if (settings_) {
@@ -520,8 +615,7 @@ bool MeshMenu::handleTap(int x, int y)
             }
         }
     } else if (Compose.contains(x, y)) {
-        recipient_ = MeshPacket::Broadcast;
-        openEditor(Editor::Message, compose_);
+        startBroadcast();
     } else if (Direct.contains(x, y)) {
         openPeers();
     } else if (AnnounceName.contains(x, y)) {
@@ -542,7 +636,8 @@ bool MeshMenu::handleTap(int x, int y)
 void MeshMenu::drawEmojiPicker(Adafruit_GFX& display) const
 {
     const bool reacting = editor_ == Editor::Reaction;
-    line(display, 12, 47, reacting ? "React to message" : "Choose an emoji");
+    line(display, 12, 47, reacting ? reactionTarget_.channelToken ? "React on private channel" :
+                                      "React to message" : "Choose an emoji");
     if (reacting) {
         char name[MeshPacket::MaxName + 1];
         MeshRadio::senderName(reactionTarget_.from, name, sizeof(name));
@@ -578,30 +673,75 @@ void MeshMenu::drawEditor(Adafruit_GFX& display) const
         return;
     }
     const bool composing = editor_ == Editor::Message;
+    const bool key = editor_ == Editor::ChannelKey;
+    const bool channelName = editor_ == Editor::ChannelName;
+    const bool canSwitch = composing && recipient_ == MeshPacket::Broadcast && MeshRadio::secondary().token;
     if (composing && recipient_ != MeshPacket::Broadcast) {
         char name[MeshPacket::MaxName + 1];
         MeshRadio::senderName(recipient_, name, sizeof(name));
         display.setCursor(12, 53);
         display.printf("Encrypted DM: %.21s", name);
+    } else if (composing && sendChannel_) {
+        display.setCursor(12, 53);
+        display.printf("Private: %.11s", MeshRadio::secondary().name);
     } else {
-        line(display, 12, 53, composing ? "Public channel message" :
+        line(display, 12, 53, composing ? "Public channel message" : key ? "Private channel key" :
+                              channelName ? "Private channel name (1-11 chars)" :
                               editor_ == Editor::ShortName ? "Short name (up to 4 chars)" : "Device name");
     }
     display.drawRoundRect(12, 75, 216, 132, 4, GxEPD_BLACK);
-    lines(display, 19, 88, text_, 33, 7, 15);
-    line(display, 12, 223, symbols_ ? "Symbols mode" : "Type on keyboard");
+    if (key) {
+        const unsigned length = strlen(text_);
+        for (unsigned i = 0; i < length; ++i) {
+            if (i % 32 == 0) display.setCursor(19, 88 + (i / 32) * 15);
+            display.write('*');
+        }
+        display.setCursor(19, 129);
+        display.printf("%u characters", length);
+        line(display, 19, 154, "Base64 or hex, AES-128/256");
+        line(display, 19, 170, "Use your group's shared key");
+    } else {
+        lines(display, 19, 88, text_, 33, 7, 15);
+    }
+    if (canSwitch) {
+        Ui::button(display, ChannelButton, "Mic Channel");
+        line(display, 118, 223, symbols_ ? "Sym" : "Text");
+    } else {
+        line(display, 12, 223, symbols_ ? "Symbols mode" : "Type on keyboard");
+    }
     if (composing) Ui::button(display, EmojiButton, "Sym Emoji");
     Ui::button(display, Back, "Cancel");
-    Ui::button(display, Accept, composing ? "Send" : "Use name");
+    Ui::button(display, Accept, composing ? "Send" : key ? "Save channel" : channelName ? "Next" : "Use name");
     if (notice_ && notice_[0]) line(display, 12, 289, notice_);
     line(display, 12, 305, "Alt Symbols   Shift+Del Cancel");
+}
+
+void MeshMenu::drawChannelSetup(Adafruit_GFX& display) const
+{
+    const auto& channel = MeshRadio::secondary();
+    line(display, 12, 49, "Private secondary channel");
+    if (confirmRemoval_) {
+        line(display, 12, 78, "Remove this private channel?");
+        line(display, 12, 100, channel.name);
+        line(display, 12, 133, "Previously received texts stay.");
+    } else {
+        line(display, 12, 78, channel.token ? channel.name : "Off");
+        line(display, 12, 107, "Use the same name and key.");
+        line(display, 12, 124, "Match modem preset and RF slot.");
+        line(display, 12, 141, "Meshtastic Use AEAD must be Off.");
+        if (channel.token) Ui::button(display, RemoveChannel, "R Remove");
+    }
+    Ui::button(display, Back, "Back");
+    Ui::button(display, Accept, confirmRemoval_ ? "Remove" : "C Configure");
+    if (notice_ && notice_[0]) line(display, 12, 289, notice_);
 }
 
 void MeshMenu::drawSettings(Adafruit_GFX& display) const
 {
     constexpr const char* Labels[] = {"LoRa radio", "Modem preset", "Device name", "Short name", "Transmit",
                                       "Hop limit", "Min. TX gap", "Announce name", "TX power", "Boost RX gain",
-                                      "Lock preview", "Antenna", "Ignore MQTT", "Frequency slot", "Public relay", "Radio details"};
+                                      "Lock preview", "Antenna", "Ignore MQTT", "Frequency slot", "Public relay", "Radio details",
+                                      "Private channel"};
     const String values[] = {draft_.enabled ? "On" : "Off", MeshRadio::channelName(draft_.preset),
                             draft_.name, draft_.shortName, draft_.transmit ? "On" : "Off",
                             String(draft_.hops), String(draft_.minSendSeconds) + " s",
@@ -610,9 +750,10 @@ void MeshMenu::drawSettings(Adafruit_GFX& display) const
                             draft_.lockPreview ? "Show" : "Hide", draft_.externalAntenna ? "Ext." : "Int.",
                             draft_.ignoreMqtt ? "On" : "Off",
                             draft_.frequencySlot ? String(draft_.frequencySlot) : String("Auto"),
-                            draft_.publicRelay ? "On" : "Off", "Open"};
+                            draft_.publicRelay ? "On" : "Off", "Open",
+                            MeshRadio::secondary().token ? MeshRadio::secondary().name : "Off"};
     line(display, 12, 45, "EU_868   869.525 MHz");
-    for (int slot = 0; slot < VisibleRows; ++slot) {
+    for (int slot = 0; slot < VisibleRows && first_ + slot < RowCount; ++slot) {
         const int index = first_ + slot;
         const auto row = settingRow(slot);
         display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
@@ -621,7 +762,7 @@ void MeshMenu::drawSettings(Adafruit_GFX& display) const
         }
         const int y = row.y + 9;
         line(display, row.x + 11, y, Labels[index]);
-        if (index == Name || index == ShortName || index == Preset || index == RadioDetails) {
+        if (index == Name || index == ShortName || index == Preset || index == RadioDetails || index == PrivateChannel) {
             line(display, row.x + 111, y, values[index].c_str(), 16);
         } else {
             Ui::button(display, reduceButton(row), "-");
@@ -651,7 +792,7 @@ void MeshMenu::drawInbox(Adafruit_GFX& display) const
     if (const auto* item = visibleMessage()) {
         char sender[MeshPacket::MaxName + 1];
         if (sentView_ && !item->direct) {
-            line(display, 19, 81, "Sent to public channel");
+            line(display, 19, 81, item->channelToken ? "Sent to private channel" : "Sent to public channel");
         } else {
             MeshRadio::senderName(sentView_ ? item->peer : item->from, sender, sizeof(sender));
             display.setCursor(19, 81);
@@ -660,7 +801,12 @@ void MeshMenu::drawInbox(Adafruit_GFX& display) const
         display.setCursor(19, 94);
         const char* type = item->reaction ? "Reaction" : item->encrypted ? "Encrypted DM" :
                            item->direct ? "Channel DM" : MeshRadio::channelName(item->preset);
-        display.print(type);
+        if (item->channelToken) {
+            const auto& channel = MeshRadio::secondary();
+            display.printf("Priv %.11s", channel.token == item->channelToken ? channel.name : "(old)");
+        } else {
+            display.print(type);
+        }
         if (!sentView_) display.printf("  %d dBm", item->rssi);
         display.printf("  %u/%u", selected_ + 1, visibleCount());
         uint32_t glyphs[8];
@@ -689,11 +835,11 @@ void MeshMenu::drawInbox(Adafruit_GFX& display) const
     if (selected_ + 1 < visibleCount()) {
         Ui::button(display, OlderMessage, "P Older");
     }
-    Ui::button(display, Compose, "N Public");
+    Ui::button(display, Compose, "N Write");
     Ui::button(display, Direct, "D Direct");
     Ui::button(display, AnnounceName, "I NodeInfo");
     line(display, 12, 293, notice_ && notice_[0] ? notice_ : MeshRadio::sendStatus());
-    line(display, 12, 307, "W/S Browse   Enter Public message");
+    line(display, 12, 307, "W/S Browse   Enter Write");
 }
 
 void MeshMenu::drawPeers(Adafruit_GFX& display) const
@@ -771,6 +917,8 @@ void MeshMenu::draw(Adafruit_GFX& display) const
         drawPeers(display);
     } else if (editing()) {
         drawEditor(display);
+    } else if (channelSetup_) {
+        drawChannelSetup(display);
     } else if (settings_) {
         drawSettings(display);
     } else {
@@ -785,12 +933,17 @@ void MeshMenu::drawLock(Adafruit_GFX& display, bool saving)
     const auto* latest = config.lockPreview ? MeshRadio::message(0) : nullptr;
     if (latest) {
         display.drawRoundRect(12, 272, 216, 32, 4, GxEPD_BLACK);
-        char sender[MeshPacket::MaxName + 1];
-        MeshRadio::senderName(latest->from, sender, sizeof(sender));
-        const bool longLabel = saving || latest->direct;
-        line(display, 18, 275, latest->direct ? "Direct:" : saving ? "Last LoRa:" : "LoRa:", 10);
-        line(display, longLabel ? 84 : 54, 275, sender, longLabel ? 22 : 27);
-        lines(display, 18, 285, latest->direct ? "Unlock to read" : latest->text, 34, 2, 9);
+        if (latest->channelToken) {
+            line(display, 18, 275, "Private LoRa message");
+            line(display, 18, 285, "Unlock to read");
+        } else {
+            char sender[MeshPacket::MaxName + 1];
+            MeshRadio::senderName(latest->from, sender, sizeof(sender));
+            const bool longLabel = saving || latest->direct;
+            line(display, 18, 275, latest->direct ? "Direct:" : saving ? "Last LoRa:" : "LoRa:", 10);
+            line(display, longLabel ? 84 : 54, 275, sender, longLabel ? 22 : 27);
+            lines(display, 18, 285, latest->direct ? "Unlock to read" : latest->text, 34, 2, 9);
+        }
     } else {
         display.setCursor(12, 277);
         display.printf("%s | LoRa %s", saving ? "Power saver" : "Normal",

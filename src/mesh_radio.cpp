@@ -30,6 +30,7 @@ constexpr char OldSettingsKey[] = "settings-v2";
 constexpr char LegacySettingsKey[] = "settings-v1";
 constexpr char PrivateKeyName[] = "x25519-v1";
 constexpr char PeersKey[] = "peers-v1";
+constexpr char SecondaryKey[] = "secondary-v1";
 constexpr size_t LegacyFields = offsetof(Settings, externalAntenna);
 constexpr size_t LegacySize = (LegacyFields + alignof(Settings) - 1) / alignof(Settings) * alignof(Settings);
 constexpr size_t OldFields = offsetof(Settings, publicRelay);
@@ -38,6 +39,7 @@ constexpr size_t OldSize = (OldFields + alignof(Settings) - 1) / alignof(Setting
 Module module(Board::RadioCs, Board::RadioIrq, Board::RadioReset, Board::RadioBusy, SPI);
 SX1262 radio(&module);
 Settings config{};
+MeshChannel::Secondary secondaryChannel{};
 bool suspended = false;
 bool powered = false;
 bool listening = false;
@@ -303,7 +305,8 @@ Seen& rememberPacket(const MeshPacket::Header& header, uint32_t now)
     return entry;
 }
 
-void rememberMessage(const MeshPacket::Header& header, const MeshPacket::Received& packet, int16_t rssi)
+void rememberMessage(const MeshPacket::Header& header, const MeshPacket::Received& packet, int16_t rssi,
+                     uint32_t channelToken)
 {
     Message incoming{};
     incoming.from = header.from;
@@ -315,6 +318,7 @@ void rememberMessage(const MeshPacket::Header& header, const MeshPacket::Receive
     incoming.reaction = packet.reaction;
     incoming.packetId = header.id;
     incoming.slot = profile(config.preset, config.frequencySlot).slot;
+    incoming.channelToken = channelToken;
     if (packet.reaction && packet.replyId) {
         const char* text = packet.text;
         if (reactions.add(incoming, packet.replyId, MeshText::next(text))) {
@@ -330,11 +334,12 @@ void rememberMessage(const MeshPacket::Header& header, const MeshPacket::Receive
     ++changes;
     // Keep received message contents out of the serial log.
     Serial.printf("Mesh | %s received | %s | RSSI %d dBm | Inbox %u\n",
-                  incoming.encrypted ? "Encrypted DM" : incoming.direct ? "Channel DM" : "Text",
+                  channelToken ? "Private text" : incoming.encrypted ? "Encrypted DM" : incoming.direct ? "Channel DM" : "Text",
                   channelName(incoming.preset), rssi, inbox.size());
 }
 
-void stageMessage(uint32_t packetId, uint32_t peer, const char* text, uint32_t reactionTo)
+void stageMessage(uint32_t packetId, uint32_t peer, const char* text, uint32_t reactionTo,
+                  uint32_t channelToken = 0)
 {
     queuedMessage = {};
     queuedMessage.from = localNode;
@@ -344,6 +349,7 @@ void stageMessage(uint32_t packetId, uint32_t peer, const char* text, uint32_t r
     queuedMessage.encrypted = queuedMessage.direct;
     queuedMessage.preset = config.preset;
     queuedMessage.slot = profile(config.preset, config.frequencySlot).slot;
+    queuedMessage.channelToken = channelToken;
     strlcpy(queuedMessage.text, text, sizeof(queuedMessage.text));
     queuedReactionTo = reactionTo;
 }
@@ -359,6 +365,7 @@ void recordSentMessage()
         sentMessages[sentNext] = queuedMessage;
         sentNext = (sentNext + 1) % SentCapacity;
         if (sentCount < SentCapacity) ++sentCount;
+        if (queuedMessage.channelToken) Serial.println("Mesh | Private text transmitted");
     }
     queuedMessage.packetId = 0;
     ++changes;
@@ -592,7 +599,7 @@ const char* queueNodeInfoTo(uint32_t to, uint32_t requestId, uint8_t hops)
 }
 
 void accept(uint8_t* frame, size_t length, const MeshPacket::Header& header,
-            const MeshPacket::Received& packet, int16_t rssi)
+            const MeshPacket::Received& packet, int16_t rssi, uint32_t channelToken)
 {
     if (packet.type == MeshPacket::Type::Routing) {
         acceptReceipt(header, packet);
@@ -612,10 +619,10 @@ void accept(uint8_t* frame, size_t length, const MeshPacket::Header& header,
     }
 
     if (!seenBefore && !inbox.contains(header.from, header.id)) {
-        rememberMessage(header, packet, rssi);
+        rememberMessage(header, packet, rssi, channelToken);
     }
     if (header.to == MeshPacket::Broadcast && header.hops < header.startHops) seenEntry.relayOffered = true;
-    if (!seenEntry.relayOffered && config.transmit && config.publicRelay && !pendingLength &&
+    if (!channelToken && !seenEntry.relayOffered && config.transmit && config.publicRelay && !pendingLength &&
         now - lastAirTime >= airTimeDelay && MeshPacket::relayPublicText(frame, header, localNode)) {
         memcpy(pending, frame, length);
         relayFrom = header.from;
@@ -712,6 +719,13 @@ void begin()
     if (load(prefs, candidate) && valid(candidate)) {
         config = candidate;
     }
+    Preferences channels;
+    if (channels.begin(Namespace, true) && channels.isKey(SecondaryKey) &&
+        (channels.getBytes(SecondaryKey, &secondaryChannel, sizeof(secondaryChannel)) != sizeof(secondaryChannel) ||
+         !secondaryChannel.token || !MeshChannel::validName(secondaryChannel.name) ||
+         !MeshPacket::validGroupKey(secondaryChannel.key))) {
+        secondaryChannel = {};
+    }
     loadPeers();
     inbox.begin();
     pinMode(Board::RadioIrq, INPUT);
@@ -723,6 +737,53 @@ void begin()
 const Settings& settings()
 {
     return config;
+}
+
+const MeshChannel::Secondary& secondary()
+{
+    return secondaryChannel;
+}
+
+static bool updateSecondary(const MeshChannel::Secondary& next)
+{
+    if (transmitting && queuedMessage.packetId && queuedMessage.channelToken) return false;
+    Preferences prefs;
+    if (!prefs.begin(Namespace, false)) return false;
+    if (next.token) {
+        if (prefs.putBytes(SecondaryKey, &next, sizeof(next)) != sizeof(next)) return false;
+    } else if (prefs.isKey(SecondaryKey) && !prefs.remove(SecondaryKey)) {
+        return false;
+    }
+    if (pendingLength && queuedMessage.packetId && queuedMessage.channelToken) {
+        pendingLength = 0;
+        queuedMessage = {};
+        changeNotice("Private send cancelled");
+    }
+    secondaryChannel = next;
+    ++changes;
+    Serial.println(next.token ? "Mesh | Private channel saved" : "Mesh | Private channel removed");
+    return true;
+}
+
+bool saveSecondary(const char* name, const MeshPacket::GroupKey& key)
+{
+    if (!MeshChannel::validName(name) || !MeshPacket::validGroupKey(key)) return false;
+    if (secondaryChannel.token && strcmp(name, secondaryChannel.name) == 0 &&
+        key.size == secondaryChannel.key.size && memcmp(key.bytes, secondaryChannel.key.bytes, key.size) == 0) {
+        Serial.println("Mesh | Private channel saved");
+        return true;
+    }
+    MeshChannel::Secondary next{};
+    strlcpy(next.name, name, sizeof(next.name));
+    next.key = key;
+    next.token = esp_random();
+    if (!next.token || next.token == secondaryChannel.token) return false;
+    return updateSecondary(next);
+}
+
+bool removeSecondary()
+{
+    return updateSecondary({});
 }
 
 bool save(const Settings& candidate)
@@ -827,9 +888,17 @@ void poll()
         pendingLength = 0;
     }
     const auto* directKey = header.encryptedDirect() ? keyFor(header.from) : nullptr;
-    MeshPacket::Received packet{};
-    if (MeshPacket::decode(frame, length, header, channelName(config.preset), localNode, packet, directKey)) {
-        accept(frame, length, header, packet, rssi);
+    MeshPacket::Received packet{}, privatePacket{};
+    const bool publicMatch = MeshPacket::decode(frame, length, header, channelName(config.preset), localNode,
+                                                packet, directKey);
+    const bool privateMatch = secondaryChannel.token && header.to == MeshPacket::Broadcast &&
+                              MeshPacket::decode(frame, length, header, secondaryChannel.name, localNode,
+                                                 privatePacket, nullptr, &secondaryChannel.key);
+    // The on-air hash is eight bits. Drop a frame if both keys yield a valid packet.
+    if (publicMatch && !privateMatch) {
+        accept(frame, length, header, packet, rssi, 0);
+    } else if (privateMatch && !publicMatch && privatePacket.type == MeshPacket::Type::Text) {
+        accept(frame, length, header, privatePacket, rssi, secondaryChannel.token);
     }
 }
 
@@ -898,6 +967,7 @@ void printStatus()
                   modem.preambleSymbols, config.externalAntenna ? "external" : "internal",
                   config.ignoreMqtt ? "ignored" : "allowed");
     Serial.printf("Mesh PKI | Identity %s | Known peers %u\n", identityReady ? "ready" : "unavailable", peerCount());
+    Serial.printf("Mesh | Private channel | %s\n", secondaryChannel.token ? "Configured" : "Off");
     Serial.printf("Mesh delivery | Slot %u (%s) | ACK %s | Sent %lu | Skipped %lu | Public relay %s | Relayed %lu\n",
                   modem.slot, config.frequencySlot ? "fixed" : "auto", config.transmit ? "enabled" : "TX off",
                   static_cast<unsigned long>(ackSent), static_cast<unsigned long>(ackSkipped),
@@ -959,7 +1029,8 @@ bool canReact(const Message& message)
     return message.packetId && !message.reaction && message.from != localNode && message.preset == config.preset &&
            (message.slot ? message.slot == profile(config.preset, config.frequencySlot).slot :
                            slotCount(config.preset) == 1) &&
-           (!message.direct || message.encrypted);
+           (!message.direct || message.encrypted) &&
+           (!message.channelToken || message.channelToken == secondaryChannel.token);
 }
 
 void senderName(uint32_t from, char* text, size_t length)
@@ -1008,22 +1079,24 @@ bool peerPublicKey(uint32_t node, MeshCrypto::Key& key)
     return true;
 }
 
-static const char* queueTextPacket(const char* text, uint32_t reactionTo)
+static const char* queueTextPacket(const char* text, uint32_t reactionTo, uint32_t channelToken)
 {
+    if (channelToken && channelToken != secondaryChannel.token) return "Private channel unavailable";
     if (const char* reason = cannotQueue()) {
         return reason;
     }
     const uint32_t id = esp_random();
     if (!id) return "Retry sending";
-    const auto* reason = queue(MeshPacket::encodeText(pending, channelName(config.preset), localNode, id,
-                                                     config.hops, text, reactionTo));
-    if (!reason) stageMessage(id, MeshPacket::Broadcast, text, reactionTo);
+    const char* name = channelToken ? secondaryChannel.name : channelName(config.preset);
+    const auto* key = channelToken ? &secondaryChannel.key : nullptr;
+    const auto* reason = queue(MeshPacket::encodeText(pending, name, localNode, id, config.hops, text, reactionTo, key));
+    if (!reason) stageMessage(id, MeshPacket::Broadcast, text, reactionTo, channelToken);
     return reason;
 }
 
-const char* queueText(const char* text)
+const char* queueText(const char* text, uint32_t channelToken)
 {
-    return queueTextPacket(text, 0);
+    return queueTextPacket(text, 0, channelToken);
 }
 
 const char* queueNodeInfo()
@@ -1077,7 +1150,7 @@ const char* queueReaction(const Message& message, const char* text)
         if (!peerPublicKey(message.peer, key)) return "Peer key unavailable";
         return queueDirectPacket(message.peer, key, text, message.packetId);
     }
-    return queueTextPacket(text, message.packetId);
+    return queueTextPacket(text, message.packetId, message.channelToken);
 }
 
 const char* sendStatus()

@@ -50,6 +50,7 @@ private:
         uint32_t replyId;
         uint32_t peer;
         uint32_t glyph;
+        uint32_t channelToken;
         Preset preset;
         uint8_t slot;
         bool direct;

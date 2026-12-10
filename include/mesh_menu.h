@@ -18,9 +18,10 @@ public:
     bool takeRedraw();
 
 private:
-    enum class Editor : uint8_t { None, Name, ShortName, Message, Reaction };
+    enum class Editor : uint8_t { None, Name, ShortName, Message, Reaction, ChannelName, ChannelKey };
     enum Row : uint8_t { Enabled, Preset, Name, ShortName, Transmit, Hops, SendGap, Announce,
-                         Power, Boost, Preview, Antenna, MqttFilter, FrequencySlot, PublicRelay, RadioDetails, RowCount };
+                         Power, Boost, Preview, Antenna, MqttFilter, FrequencySlot, PublicRelay, RadioDetails,
+                         PrivateChannel, RowCount };
     void select(int row);
     void adjust(int direction);
     void openEditor(Editor editor, const char* initial);
@@ -28,6 +29,10 @@ private:
     void selectPeer(int offset);
     void composeDirect();
     void finishEditor();
+    void startBroadcast();
+    void toggleChannel();
+    void channelSetupKey(char key);
+    void drawChannelSetup(Adafruit_GFX& display) const;
     void startReaction();
     void cancelPicker();
     void insertEmoji(unsigned index);
@@ -50,6 +55,8 @@ private:
     bool symbols_ = false;
     bool emojiPicker_ = false;
     bool sentView_ = false;
+    bool channelSetup_ = false;
+    bool confirmRemoval_ = false;
     unsigned emojiSelection_ = 0;
     MeshRadio::Message reactionTarget_{};
     int row_ = 0;
@@ -60,7 +67,10 @@ private:
     int peerCount_ = 0;
     uint32_t peerList_[MeshRadio::PeerCapacity]{};
     uint32_t recipient_ = MeshPacket::Broadcast;
+    uint32_t sendChannel_ = 0;
+    uint32_t draftChannel_ = 0;
     MeshCrypto::Key recipientKey_{};
+    char channelName_[MeshChannel::MaxName + 1]{};
     char text_[MeshPacket::MaxText + 1]{};
     char compose_[MeshPacket::MaxText + 1]{};
     const char* notice_ = "";

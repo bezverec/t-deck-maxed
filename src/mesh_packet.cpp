@@ -28,11 +28,13 @@ void writeLe(uint8_t* at, uint32_t value)
     }
 }
 
-uint8_t channelHash(const char* channel)
+uint8_t channelHash(const char* channel, const GroupKey* key)
 {
     uint8_t hash = 0;
-    for (uint8_t byte : ChannelKey) {
-        hash ^= byte;
+    const uint8_t* bytes = key ? key->bytes : ChannelKey;
+    const size_t size = key ? key->size : sizeof(ChannelKey);
+    for (size_t i = 0; i < size; ++i) {
+        hash ^= bytes[i];
     }
     for (; *channel; ++channel) {
         hash ^= static_cast<uint8_t>(*channel);
@@ -40,7 +42,7 @@ uint8_t channelHash(const char* channel)
     return hash;
 }
 
-bool crypt(uint8_t* bytes, size_t length, uint32_t from, uint32_t id)
+bool crypt(uint8_t* bytes, size_t length, uint32_t from, uint32_t id, const GroupKey* key)
 {
     uint8_t nonce[16]{};
     uint8_t stream[16]{};
@@ -49,7 +51,8 @@ bool crypt(uint8_t* bytes, size_t length, uint32_t from, uint32_t id)
     writeLe(nonce + 8, from);
     mbedtls_aes_context aes;
     mbedtls_aes_init(&aes);
-    const bool success = mbedtls_aes_setkey_enc(&aes, ChannelKey, 128) == 0 &&
+    const bool success = mbedtls_aes_setkey_enc(&aes, key ? key->bytes : ChannelKey,
+                                               8 * (key ? key->size : sizeof(ChannelKey))) == 0 &&
                          mbedtls_aes_crypt_ctr(&aes, length, &offset, nonce, stream, bytes, bytes) == 0;
     mbedtls_aes_free(&aes);
     return success;
@@ -191,12 +194,13 @@ size_t putData(uint8_t* body, Type type, const void* bytes, size_t length, uint3
 
 size_t encode(uint8_t* frame, const char* channel, uint32_t from, uint32_t to, uint32_t id,
               uint8_t hops, Type type, const void* bytes, size_t length, uint32_t requestId = 0,
-              uint32_t reactionTo = 0)
+              uint32_t reactionTo = 0, const GroupKey* groupKey = nullptr)
 {
-    putHeader(frame, from, to, id, hops, channelHash(channel));
+    if (groupKey && !validGroupKey(*groupKey)) return 0;
+    putHeader(frame, from, to, id, hops, channelHash(channel, groupKey));
     auto* body = frame + HeaderLength;
     const size_t bodyLength = putData(body, type, bytes, length, requestId, reactionTo);
-    return crypt(body, bodyLength, from, id) ? HeaderLength + bodyLength : 0;
+    return crypt(body, bodyLength, from, id, groupKey) ? HeaderLength + bodyLength : 0;
 }
 }
 
@@ -211,11 +215,20 @@ bool readHeader(const uint8_t* frame, size_t length, Header& header)
     return header.from >= 4 && header.from != Broadcast;
 }
 
+bool validGroupKey(const GroupKey& key)
+{
+    return key.size == 32 || (key.size == 16 &&
+           // Meshtastic's predefined simple keys share this public prefix.
+           memcmp(key.bytes, ChannelKey, sizeof(ChannelKey) - 1) != 0);
+}
+
 bool decode(const uint8_t* frame, size_t length, const Header& header, const char* channel,
-            uint32_t localNode, Received& packet, const MeshCrypto::Key* directKey)
+            uint32_t localNode, Received& packet, const MeshCrypto::Key* directKey,
+            const GroupKey* groupKey)
 {
     if (length <= HeaderLength || length > MaxFrame || header.from == localNode ||
-        (header.to != Broadcast && header.to != localNode)) {
+        (header.to != Broadcast && header.to != localNode) ||
+        (groupKey && (!validGroupKey(*groupKey) || header.to != Broadcast))) {
         return false;
     }
     packet = {};
@@ -229,10 +242,10 @@ bool decode(const uint8_t* frame, size_t length, const Header& header, const cha
         at = plain;
         end = plain + length - HeaderLength - MeshCrypto::Overhead;
     } else {
-        if (header.channel != channelHash(channel)) return false;
+        if (header.channel != channelHash(channel, groupKey)) return false;
         const auto bodyLength = length - HeaderLength;
         memcpy(plain, at, bodyLength);
-        if (!crypt(plain, bodyLength, header.from, header.id)) return false;
+        if (!crypt(plain, bodyLength, header.from, header.id, groupKey)) return false;
         at = plain;
         end = plain + bodyLength;
     }
@@ -314,11 +327,11 @@ bool decode(const uint8_t* frame, size_t length, const Header& header, const cha
 }
 
 size_t encodeText(uint8_t* frame, const char* channel, uint32_t from, uint32_t id,
-                  uint8_t hops, const char* text, uint32_t reactionTo)
+                  uint8_t hops, const char* text, uint32_t reactionTo, const GroupKey* groupKey)
 {
     const size_t length = strnlen(text, MaxText + 1);
     return length && length <= MaxText ?
-           encode(frame, channel, from, Broadcast, id, hops, Type::Text, text, length, 0, reactionTo) : 0;
+           encode(frame, channel, from, Broadcast, id, hops, Type::Text, text, length, 0, reactionTo, groupKey) : 0;
 }
 
 size_t encodeDirect(uint8_t* frame, uint32_t from, uint32_t to, uint32_t id, uint8_t hops,

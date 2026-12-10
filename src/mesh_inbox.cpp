@@ -10,6 +10,7 @@ constexpr char Storage[] = "tdeck-mesh";
 constexpr char KeyFormat[] = "lr-msg-%02u";
 constexpr uint8_t LegacyVersion = 1;
 constexpr uint8_t Version = 2;
+constexpr uint8_t PrivateVersion = 3;
 constexpr uint8_t Direct = 1U << 0;
 constexpr uint8_t Encrypted = 1U << 1;
 constexpr uint8_t Reaction = 1U << 2;
@@ -28,7 +29,8 @@ struct Record {
 static_assert(sizeof(Record) == 16, "LoRa inbox record layout");
 constexpr size_t HeaderSize = 1 + sizeof(Record);
 constexpr size_t TextStart = HeaderSize + 1;
-constexpr size_t MaxRecordSize = TextStart + sizeof(MeshRadio::Message::text);
+constexpr size_t PrivateTextStart = TextStart + sizeof(uint32_t);
+constexpr size_t MaxRecordSize = PrivateTextStart + sizeof(MeshRadio::Message::text);
 }
 
 namespace MeshRadio {
@@ -50,11 +52,12 @@ bool Inbox::load()
         if (!prefs.isKey(key)) continue;
         const size_t size = prefs.getBytesLength(key);
         if (size <= HeaderSize || size > sizeof(data) || prefs.getBytes(key, data, sizeof(data)) != size ||
-            (data[0] != Version && data[0] != LegacyVersion)) {
+            (data[0] != Version && data[0] != LegacyVersion && data[0] != PrivateVersion)) {
             complete = false;
             continue;
         }
-        const size_t textStart = data[0] == Version ? TextStart : HeaderSize;
+        const size_t textStart = data[0] == PrivateVersion ? PrivateTextStart :
+                                 data[0] == Version ? TextStart : HeaderSize;
         if (size <= textStart || size - textStart > sizeof(Message::text) ||
             memchr(data + textStart, 0, size - textStart) != data + size - 1) {
             complete = false;
@@ -65,6 +68,14 @@ bool Inbox::load()
         if (!record.sequence || record.preset >= static_cast<uint8_t>(Preset::Count) || (record.flags & ~Flags)) {
             complete = false;
             continue;
+        }
+        uint32_t channelToken = 0;
+        if (data[0] == PrivateVersion) {
+            memcpy(&channelToken, data + TextStart, sizeof(channelToken));
+            if (!channelToken || (record.flags & (Direct | Encrypted))) {
+                complete = false;
+                continue;
+            }
         }
 
         auto& entry = entries_[count_++];
@@ -81,7 +92,8 @@ bool Inbox::load()
         item.encrypted = record.flags & Encrypted;
         item.reaction = record.flags & Reaction;
         item.unread = record.flags & Unread;
-        item.slot = data[0] == Version ? data[HeaderSize] : 0;
+        item.slot = data[0] != LegacyVersion ? data[HeaderSize] : 0;
+        item.channelToken = channelToken;
         memcpy(item.text, data + textStart, size - textStart);
     }
 
@@ -99,22 +111,24 @@ bool Inbox::save()
     Preferences prefs;
     if (!prefs.begin(Storage, false)) return false;
     uint8_t data[MaxRecordSize];
-    data[0] = Version;
     for (unsigned i = count_; i > 0; --i) {
         auto& entry = entries_[index(i - 1)];
         if (!entry.dirty) continue;
         const auto& item = entry.message;
+        data[0] = item.channelToken ? PrivateVersion : Version;
         const uint8_t flags = (item.direct ? Direct : 0) | (item.encrypted ? Encrypted : 0) |
                               (item.reaction ? Reaction : 0) | (item.unread ? Unread : 0);
         const Record record{entry.sequence, item.from, item.packetId, item.rssi,
                             static_cast<uint8_t>(item.preset), flags};
         memcpy(data + 1, &record, sizeof(record));
         data[HeaderSize] = item.slot;
+        const size_t textStart = item.channelToken ? PrivateTextStart : TextStart;
+        if (item.channelToken) memcpy(data + TextStart, &item.channelToken, sizeof(item.channelToken));
         const size_t length = strlen(item.text) + 1;
-        memcpy(data + TextStart, item.text, length);
+        memcpy(data + textStart, item.text, length);
         char key[12];
         snprintf(key, sizeof(key), KeyFormat, static_cast<unsigned>(entry.slot));
-        if (prefs.putBytes(key, data, TextStart + length) != TextStart + length) return false;
+        if (prefs.putBytes(key, data, textStart + length) != textStart + length) return false;
         entry.dirty = false;
     }
     return true;
@@ -186,7 +200,7 @@ bool Reactions::add(const Message& packet, uint32_t replyId, uint32_t glyph)
     for (const auto& entry : entries_) {
         if (entry.id == packet.packetId && entry.from == packet.from) return false;
     }
-    entries_[next_] = {packet.packetId, packet.from, replyId, packet.peer, glyph,
+    entries_[next_] = {packet.packetId, packet.from, replyId, packet.peer, glyph, packet.channelToken,
                        packet.preset, packet.slot, packet.direct, packet.encrypted};
     next_ = (next_ + 1) % Capacity;
     return true;
@@ -198,7 +212,8 @@ unsigned Reactions::glyphs(const Message& message, uint32_t* output, unsigned ca
     unsigned count = 0;
     for (unsigned offset = 0; offset < Capacity; ++offset) {
         const auto& entry = entries_[(next_ + Capacity - 1 - offset) % Capacity];
-        if (entry.replyId != message.packetId || entry.preset != message.preset ||
+        if (entry.replyId != message.packetId || entry.channelToken != message.channelToken ||
+            entry.preset != message.preset ||
             (entry.slot != message.slot && (message.slot || slotCount(message.preset) != 1)) ||
             entry.direct != message.direct || entry.encrypted != message.encrypted ||
             (entry.direct && entry.peer != message.peer)) continue;
