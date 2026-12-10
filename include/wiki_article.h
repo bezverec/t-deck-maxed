@@ -9,6 +9,8 @@ constexpr size_t TextBytes = 1601;
 constexpr unsigned MaxLinks = 6;
 constexpr size_t QueryBytes = 72;
 constexpr char Host[] = "cs.wikipedia.org";
+constexpr char EnglishHost[] = "en.wikipedia.org";
+enum class Language { Czech, English };
 
 struct Article {
     char title[TitleBytes]{};
@@ -23,6 +25,7 @@ struct SearchResults {
 };
 
 // Fetch one plain-text article excerpt. A null result means success.
-const char* fetch(const char* title, const std::atomic<bool>& cancelled, Article& article);
+const char* fetch(const char* title, const std::atomic<bool>& cancelled, Article& article,
+                  Language language = Language::Czech);
 const char* search(const char* query, const std::atomic<bool>& cancelled, SearchResults& results);
 }

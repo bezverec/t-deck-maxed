@@ -89,7 +89,7 @@ ExportMenu exportMenu(phoneHistory, smsMenu);
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
                     Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
                     ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, Sms, PowerOff, Clock, Locked, Notifications,
-                    Messages, Weather, Notepad, Calendar, Reminders, Export };
+                    Messages, Weather, Notepad, Calendar, Reminders, Export, Gemini };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 enum class PowerOffChoice { Cancel, Confirm, Shutdown };
 Screen screen = Screen::Home;
@@ -117,7 +117,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.42.00";
+constexpr char FirmwareVersion[] = "v00.44.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -898,6 +898,7 @@ const char* screenName(Screen page)
     case Screen::Reminders: return "Reminders";
     case Screen::TileOrder: return "Tile order";
     case Screen::Web: return "Web";
+    case Screen::Gemini: return "Gemini";
     case Screen::PowerOff: return "Power off";
     case Screen::Locked: return "Locked";
     }
@@ -923,9 +924,15 @@ Screen appScreen(Home::App app)
     case Home::App::Calendar: return Screen::Calendar;
     case Home::App::Weather: return Screen::Weather;
     case Home::App::Web: return Screen::Web;
+    case Home::App::Gemini: return Screen::Gemini;
     case Home::App::PowerOff: return Screen::PowerOff;
     }
     return Screen::Home;
+}
+
+bool isReaderScreen(Screen page)
+{
+    return page == Screen::Web || page == Screen::Gemini;
 }
 
 bool isAudioScreen(Screen page)
@@ -1263,6 +1270,16 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawCircle(x, y, 13, GxEPD_BLACK);
         display.drawFastHLine(x - 12, y, 25, GxEPD_BLACK);
         display.drawRoundRect(x - 5, y - 12, 11, 25, 5, GxEPD_BLACK);
+        break;
+    case Screen::Gemini:
+        display.drawFastHLine(x - 11, y - 10, 23, GxEPD_BLACK);
+        display.drawFastHLine(x - 11, y + 10, 23, GxEPD_BLACK);
+        display.fillRect(x - 7, y - 9, 3, 19, GxEPD_BLACK);
+        display.fillRect(x + 5, y - 9, 3, 19, GxEPD_BLACK);
+        display.drawLine(x - 14, y - 13, x - 11, y - 10, GxEPD_BLACK);
+        display.drawLine(x + 14, y - 13, x + 11, y - 10, GxEPD_BLACK);
+        display.drawLine(x - 14, y + 13, x - 11, y + 10, GxEPD_BLACK);
+        display.drawLine(x + 14, y + 13, x + 11, y + 10, GxEPD_BLACK);
         break;
     case Screen::PowerOff:
         display.drawCircle(x, y + 2, 13, GxEPD_BLACK);
@@ -1667,7 +1684,8 @@ void renderIfNeeded()
             case Screen::TileOrder:
                 homeLayout.draw(display, [](Home::App app) { return screenName(appScreen(app)); });
                 break;
-            case Screen::Web: webReader.draw(display); break;
+            case Screen::Web:
+            case Screen::Gemini: webReader.draw(display); break;
             case Screen::PowerOff: drawPowerOff(); break;
             case Screen::Locked:
                 drawLockClock();
@@ -2036,7 +2054,7 @@ void showScreen(Screen next, InputSource source)
     if (screen == Screen::WeatherPlace) {
         weatherMenu.close();
     }
-    if (screen == Screen::Web) {
+    if (isReaderScreen(screen)) {
         webReader.close();
     }
     if (screen == Screen::NetworkDiagnostics) {
@@ -2076,8 +2094,8 @@ void showScreen(Screen next, InputSource source)
         files.open();
     } else if (next == Screen::Export) {
         exportMenu.open();
-    } else if (next == Screen::Web) {
-        webReader.open();
+    } else if (isReaderScreen(next)) {
+        webReader.open(next == Screen::Gemini ? WebReader::Mode::Gemini : WebReader::Mode::Web);
     } else if (next == Screen::NetworkDiagnostics) {
         networkDiagnostics.open();
     } else if (next == Screen::Cellular) {
@@ -2668,7 +2686,7 @@ bool editingText()
            screen == Screen::ManualClock || screen == Screen::SimPin ||
            (screen == Screen::Ntp && ntpMenu.editing()) ||
            (screen == Screen::WeatherPlace && weatherMenu.editing()) ||
-           (screen == Screen::Web && webReader.editing()) ||
+           (isReaderScreen(screen) && webReader.editing()) ||
            (screen == Screen::NetworkDiagnostics && networkDiagnostics.editing()) ||
            (isMeshScreen(screen) && meshMenu.editing()) ||
            (screen == Screen::Contacts && contactsMenu.editing()) || (screen == Screen::Sms && smsMenu.editing()) ||
@@ -2813,7 +2831,7 @@ void handleKey(Keypad::Key key, InputSource source)
         }
         return;
     }
-    if (screen == Screen::Web) {
+    if (isReaderScreen(screen)) {
         const bool back = source == InputSource::Keyboard ? webReader.handleKeyboard(key, heldShiftKeys != 0) :
                                                             webReader.handleKey(ch);
         if (back) {
@@ -2920,6 +2938,8 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::Files, source);
         } else if (ch == 'e') {
             showScreen(Screen::Web, source);
+        } else if (ch == 'x') {
+            showScreen(Screen::Gemini, source);
         } else if (ch == 'm') {
             showScreen(Screen::Radio, source);
         } else if (ch == 'c') {
@@ -3019,7 +3039,7 @@ void handleBezelBack()
     } else if (screen == Screen::Notepad || screen == Screen::Calendar ||
                screen == Screen::Reminders || screen == Screen::Clock) {
         handleKey({27, 0, 0}, source);
-    } else if ((screen == Screen::Ntp || screen == Screen::WeatherPlace || screen == Screen::Web ||
+    } else if ((screen == Screen::Ntp || screen == Screen::WeatherPlace || isReaderScreen(screen) ||
                 screen == Screen::ManualClock || screen == Screen::NetworkDiagnostics ||
                 screen == Screen::SimPin) && editingText()) {
         handleKey({27, 0, 0}, source);
@@ -3130,6 +3150,7 @@ void handleTouch()
         }
         break;
     case Screen::Web:
+    case Screen::Gemini:
         if (webReader.handleTap(touch.x, touch.y)) {
             showScreen(Screen::Home, InputSource::Touch);
         }
@@ -3241,6 +3262,8 @@ void pollInputs()
         if (screen == Screen::Home && (ch == '[' || ch == ']' || ch == '=' || ch == '!')) {
             const char shortcut = ch == '[' ? 'n' : ch == ']' ? 'b' : ch == '=' ? 't' : 'r';
             handleKey({shortcut, 0, 0}, InputSource::Usb);
+        } else if (screen == Screen::Home && ch == '>') {
+            handleKey({'x', 0, 0}, InputSource::Usb);
         } else if (screen == Screen::Notepad || screen == Screen::Calendar ||
                    screen == Screen::Reminders || screen == Screen::Clock) {
             if (ch == 31 || (ch == '?' && !editingText())) {
@@ -3306,15 +3329,15 @@ void pollInputs()
             }
         } else if (screen == Screen::ManualClock || (screen == Screen::Ntp && ntpMenu.editing()) ||
             (screen == Screen::WeatherPlace && weatherMenu.editing()) ||
-            (screen == Screen::Web && webReader.editing())) {
+            (isReaderScreen(screen) && webReader.editing())) {
             if (ch > 0) {
-                const char key = ch == 127 ? Keypad::Delete : static_cast<char>(screen == Screen::Web ? raw : ch);
+                const char key = ch == 127 ? Keypad::Delete : static_cast<char>(isReaderScreen(screen) ? raw : ch);
                 handleKey({key, 0, 0}, InputSource::Usb);
             }
         } else if (ch == 't') {
             DeviceClock::printStatus();
-        } else if (screen == Screen::TileOrder || screen == Screen::Web) {
-            if (ch == '?' && screen == Screen::Web) {
+        } else if (screen == Screen::TileOrder || isReaderScreen(screen)) {
+            if (ch == '?' && isReaderScreen(screen)) {
                 webReader.printStatus();
             } else if (ch > 0) {
                 handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
@@ -3536,7 +3559,7 @@ void loop()
     if (homeLayout.takeRedraw() && screen == Screen::TileOrder) {
         redraw = true;
     }
-    if (webReader.takeRedraw() && screen == Screen::Web) {
+    if (webReader.takeRedraw() && isReaderScreen(screen)) {
         redraw = true;
     }
     if (networkDiagnostics.takeRedraw() && screen == Screen::NetworkDiagnostics) {

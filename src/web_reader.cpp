@@ -17,7 +17,9 @@ constexpr Ui::Rect Next{116, 267, 48, 30};
 constexpr Ui::Rect Links{171, 267, 57, 30};
 constexpr Ui::Rect Find{171, 267, 57, 30};
 constexpr Ui::Rect Url{104, 267, 59, 30};
-constexpr Ui::Rect Https{12, 125, 216, 26};
+constexpr Ui::Rect AddressPrefix{12, 125, 216, 26};
+constexpr Ui::Rect CapsuleSetup{60, 267, 100, 30};
+constexpr Ui::Rect ClearCapsule{126, 202, 102, 28};
 
 Ui::Rect itemRow(unsigned row)
 {
@@ -35,12 +37,14 @@ void printTitle(Adafruit_GFX& display, const char* raw, size_t width)
 }
 }
 
-void WebReader::open()
+void WebReader::open(Mode mode)
 {
-    view_ = View::Bookmarks;
+    mode_ = mode;
+    view_ = mode == Mode::Gemini ? View::GeminiHome : View::Bookmarks;
     historyCount_ = selected_ = 0;
     query_[0] = '\0';
     address_.reset();
+    if (mode == Mode::Gemini) Gemini::load(capsule_);
     notice_ = "";
     redraw_ = true;
 }
@@ -49,6 +53,7 @@ void WebReader::close()
 {
     if (running_) request_.cancelled.store(true);
     address_.reset();
+    capsuleInput_.reset();
 }
 
 void WebReader::download(void* context)
@@ -64,6 +69,9 @@ void WebReader::download(void* context)
     case RequestKind::Page:
         request.error = ReaderWeb::fetch(request.address, request.cancelled, request.page);
         break;
+    case RequestKind::Gemini:
+        request.error = Gemini::fetch(request.address, request.capsule, request.cancelled, request.page);
+        break;
     }
     request.done.store(true);
     vTaskDelete(nullptr);
@@ -76,10 +84,14 @@ void WebReader::request(const char* value, RequestKind kind)
         notice_ = "Finishing previous request.";
         return;
     }
-    if (kind == RequestKind::Page) {
-        if (const auto error = ReaderWeb::parseAddress(value, request_.address)) {
+    if (kind == RequestKind::Page || kind == RequestKind::Gemini) {
+        if (kind == RequestKind::Gemini) request_.capsule = capsule_;
+        const char* error = kind == RequestKind::Gemini ?
+            ReaderWeb::parseGeminiAddress(value, request_.capsule.host, request_.address) :
+            ReaderWeb::parseAddress(value, request_.address);
+        if (error) {
             notice_ = error;
-            Serial.printf("Web | URL rejected | %s\n", error);
+            Serial.printf("%s | URL rejected | %s\n", appName(), error);
             return;
         }
     } else {
@@ -109,14 +121,16 @@ void WebReader::update()
     redraw_ = true;
     if (request_.error) {
         notice_ = request_.error;
-        if (request_.kind == RequestKind::Page) Serial.printf("Web | Page refused | %s\n", notice_);
+        if (request_.kind == RequestKind::Page || request_.kind == RequestKind::Gemini) {
+            Serial.printf("%s | Page refused | %s\n", appName(), notice_);
+        }
         return;
     }
-    if (request_.kind == RequestKind::Page) {
+    if (request_.kind == RequestKind::Page || request_.kind == RequestKind::Gemini) {
         pages_.reset(request_.page.text);
         view_ = View::Page;
         notice_ = "";
-        Serial.printf("Web | Page ready | Host: %s | Pages: %u\n", request_.page.host, pages_.count());
+        Serial.printf("%s | Page ready | Host: %s | Pages: %u\n", appName(), request_.page.host, pages_.count());
         return;
     }
     if (request_.kind == RequestKind::Search) {
@@ -152,19 +166,87 @@ void WebReader::startSearch()
 
 void WebReader::startAddress()
 {
+    if (mode_ == Mode::Gemini && !*capsule_.host) {
+        startCapsule();
+        return;
+    }
     addressOrigin_ = view_;
     view_ = View::Address;
     address_.resetKeyboard();
+    if (mode_ == Mode::Gemini) insertCapsuleAddress();
     notice_ = "";
     redraw_ = true;
+}
+
+void WebReader::startCapsule()
+{
+    view_ = View::CapsuleHost;
+    capsuleInput_.reset();
+    draftCapsule_ = {};
+    notice_ = "";
+    redraw_ = true;
+}
+
+void WebReader::capsuleKey(char key)
+{
+    if (view_ == View::CapsuleHost && key == Keypad::Mic && *capsule_.host) {
+        if (Gemini::clear()) {
+            capsule_ = {};
+            capsuleInput_.reset();
+            address_.reset();
+            view_ = View::GeminiHome;
+            notice_ = "Gemini capsule removed.";
+            Serial.println("Gemini | Capsule removed");
+        } else {
+            notice_ = "Could not remove capsule.";
+        }
+        return;
+    }
+    if (key != Keypad::Enter) {
+        if (capsuleInput_.edit(key)) notice_ = capsuleInput_.overflowed() ? "Value is too long." : "";
+        return;
+    }
+    if (capsuleInput_.overflowed()) return;
+    if (view_ == View::CapsuleHost) {
+        const char* host = *capsuleInput_.value() ? capsuleInput_.value() : capsule_.host;
+        if (!Gemini::normalizeHost(host, draftCapsule_.host)) {
+            notice_ = "Enter a hostname or IPv4 address.";
+            return;
+        }
+        view_ = View::CapsulePin;
+        capsuleInput_.reset();
+        notice_ = "";
+    } else if (!Gemini::parsePin(capsuleInput_.value(), draftCapsule_.pin)) {
+        notice_ = "Expected 64 hexadecimal digits.";
+    } else if (!Gemini::save(draftCapsule_)) {
+        notice_ = "Could not save capsule.";
+    } else {
+        capsule_ = draftCapsule_;
+        capsuleInput_.reset();
+        address_.reset();
+        view_ = View::GeminiHome;
+        notice_ = "Gemini capsule saved.";
+        Serial.println("Gemini | Capsule saved");
+    }
+}
+
+void WebReader::insertCapsuleAddress()
+{
+    char url[Gemini::HostBytes + sizeof(ReaderWeb::GeminiScheme) + 1];
+    snprintf(url, sizeof(url), "%s%s/", ReaderWeb::GeminiScheme, capsule_.host);
+    address_.insertPrefix(url);
 }
 
 void WebReader::editorKey(char key)
 {
     redraw_ = true;
+    if (editingCapsule()) {
+        capsuleKey(key);
+        return;
+    }
     if (view_ == View::Address) {
         if (key == Keypad::Enter && !address_.overflowed()) {
-            request(address_.value(), RequestKind::Page);
+            request(address_.value(), mode_ == Mode::Gemini ? RequestKind::Gemini : RequestKind::Page);
         } else if (address_.edit(key) || key == Keypad::Enter) {
             notice_ = address_.overflowed() ? "Address is too long." : "";
         }
@@ -217,6 +299,15 @@ bool WebReader::back()
         notice_ = "";
     } else if (view_ == View::Address) {
         view_ = addressOrigin_;
+        notice_ = "";
+    } else if (editingCapsule()) {
+        capsuleInput_.reset();
+        if (view_ == View::CapsulePin) {
+            view_ = View::CapsuleHost;
+            capsuleInput_.insertPrefix(draftCapsule_.host);
+        } else {
+            view_ = View::GeminiHome;
+        }
         notice_ = "";
     } else if (view_ == View::Results) {
         view_ = View::Bookmarks;
@@ -273,6 +364,9 @@ bool WebReader::handleKey(char key)
         } else {
             return false;
         }
+    } else if (view_ == View::GeminiHome) {
+        if (key == 'g') startCapsule();
+        if (key == 'u' || key == Keypad::Enter) startAddress();
     } else if (key == 'f' && (view_ == View::Bookmarks || view_ == View::Results)) {
         startSearch();
     } else if (key == 'u' && (view_ == View::Bookmarks || view_ == View::Results)) {
@@ -292,6 +386,7 @@ bool WebReader::handleKey(char key)
 
 bool WebReader::handleKeyboard(Keypad::Key key, bool shifted)
 {
+    if (editingCapsule() && key.normal != Keypad::Alt) return handleKey(capsuleInput_.keyboard(key, shifted));
     if (view_ != View::Address || key.normal == Keypad::Alt) return handleKey(key.normal);
     if (running_ && !request_.cancelled.load()) return false;
     return handleKey(address_.keyboard(key, shifted));
@@ -303,8 +398,10 @@ bool WebReader::handleTap(int x, int y)
     if (running_ && !request_.cancelled.load()) return false;
     if (editing()) {
         if (Find.contains(x, y)) editorKey(Keypad::Enter);
-        if (view_ == View::Address && !*address_.value() && Https.contains(x, y)) {
-            address_.insertPrefix();
+        if (view_ == View::CapsuleHost && ClearCapsule.contains(x, y)) editorKey(Keypad::Mic);
+        if (view_ == View::Address && !*address_.value() && AddressPrefix.contains(x, y)) {
+            if (mode_ == Mode::Gemini) insertCapsuleAddress();
+            else address_.insertPrefix();
             notice_ = "";
             redraw_ = true;
         }
@@ -312,6 +409,9 @@ bool WebReader::handleTap(int x, int y)
         if (Previous.contains(x, y)) return handleKey('q');
         if (Next.contains(x, y)) return handleKey('p');
         if (Links.contains(x, y)) return handleKey('l');
+    } else if (view_ == View::GeminiHome) {
+        if (CapsuleSetup.contains(x, y)) startCapsule();
+        if (Find.contains(x, y)) startAddress();
     } else if (Find.contains(x, y) && (view_ == View::Bookmarks || view_ == View::Results)) {
         startSearch();
     } else if (Url.contains(x, y) && (view_ == View::Bookmarks || view_ == View::Results)) {
@@ -331,8 +431,27 @@ bool WebReader::handleTap(int x, int y)
 void WebReader::draw(Adafruit_GFX& display) const
 {
     display.setTextSize(1);
+    if (view_ == View::GeminiHome) {
+        display.setCursor(12, 57);
+        display.print(*capsule_.host ? "Saved capsule" : "Set a capsule and certificate pin.");
+        if (*capsule_.host) {
+            display.drawRect(12, 74, 216, 30, GxEPD_BLACK);
+            display.setCursor(18, 85);
+            printTitle(display, capsule_.host, 33);
+            Ui::button(display, Find, "U URL");
+        }
+        display.setCursor(12, 251);
+        display.print(notice_);
+        Ui::button(display, Back, "Back");
+        Ui::button(display, CapsuleSetup, "G Setup");
+        return;
+    }
     display.setCursor(12, 48);
-    display.print(view_ == View::Page ? request_.page.host : view_ == View::Address ? "Web reader" : Wiki::Host);
+    if (view_ == View::Page) printTitle(display, request_.page.host, 35);
+    else if (editingCapsule()) display.print("Gemini setup");
+    else if (view_ != View::Address || mode_ == Mode::Web) {
+        display.print(view_ == View::Address ? "Web reader" : Wiki::Host);
+    }
     display.setCursor(12, 62);
     if (view_ == View::Article || view_ == View::Page) {
         printTitle(display, view_ == View::Page ? request_.page.title : article_.title, 34);
@@ -349,28 +468,63 @@ void WebReader::draw(Adafruit_GFX& display) const
         if (pages_.page()) Ui::button(display, Previous, "Prev");
         if (pages_.page() + 1 < pages_.count()) Ui::button(display, Next, "Next");
         if (view_ == View::Article && article_.linkCount) Ui::button(display, Links, "Links");
+    } else if (editingCapsule()) {
+        const bool pin = view_ == View::CapsulePin;
+        display.print(pin ? "Verified SHA-256 certificate pin" : "Capsule hostname");
+        display.drawRect(12, 81, 216, pin ? 49 : 32, GxEPD_BLACK);
+        const char* value = capsuleInput_.value();
+        if (pin) {
+            const size_t length = strlen(value);
+            for (size_t offset = 0; offset < length && offset < 102; offset += 34) {
+                display.setCursor(18, 88 + (offset / 34) * 13);
+                for (size_t i = offset; i < length && i < offset + 34; ++i) display.write(value[i]);
+            }
+        } else {
+            display.setCursor(18, 93);
+            const size_t length = strlen(value);
+            printTitle(display, value + (length > 34 ? length - 34 : 0), 34);
+            if (*capsule_.host) {
+                display.setCursor(12, 123);
+                printTitle(display, capsule_.host, 35);
+                display.setCursor(12, 137);
+                display.print("Enter keeps the saved host.");
+            }
+        }
+        display.setCursor(12, 171);
+        display.print(capsuleInput_.modeLabel());
+        display.setCursor(12, 187);
+        display.print(pin ? "Use a previously verified pin." : "Shift: numbers and punctuation");
+        if (!pin && *capsule_.host) Ui::button(display, ClearCapsule, "Clear pin");
+        display.setCursor(12, 251);
+        display.print(notice_);
+        Ui::button(display, Find, pin ? "Save" : "Next");
     } else if (editing()) {
         const bool url = view_ == View::Address;
-        display.print(url ? "Enter an HTTPS address" : "Search by article title");
+        display.print(url ? (mode_ == Mode::Gemini ? "Enter a Gemini address" : "Enter an HTTPS address")
+                          : "Search by article title");
         display.drawRect(12, 81, 216, 32, GxEPD_BLACK);
         display.setCursor(18, 93);
         const char* value = url ? address_.value() : query_;
         const size_t length = strlen(value);
         display.print(value + (length > 34 ? length - 34 : 0));
         if (url) {
-            if (!length) Ui::button(display, Https, "Insert https://");
+            if (!length) Ui::button(display, AddressPrefix, mode_ == Mode::Gemini ? "Insert capsule address" : "https://");
             display.setCursor(12, 162);
             display.print("Shift: numbers and punctuation");
             display.setCursor(12, 176);
             display.print(address_.modeLabel());
-            display.setCursor(12, 200);
-            display.print("example.com");
-            display.setCursor(12, 214);
-            display.print("www.iana.org");
-            display.setCursor(12, 228);
-            display.print("www.rfc-editor.org");
+            if (mode_ == Mode::Web) {
+                display.setCursor(12, 200);
+                display.print("example.com");
+                display.setCursor(12, 214);
+                display.print("www.iana.org");
+                display.setCursor(12, 228);
+                display.print("www.rfc-editor.org");
+                display.setCursor(12, 242);
+                display.print(Wiki::EnglishHost);
+            }
         }
-        display.setCursor(12, 251);
+        display.setCursor(12, url ? 254 : 251);
         display.print(notice_);
         if (!running_ || request_.cancelled.load()) Ui::button(display, Find, url ? "Open" : "Find");
     } else {
@@ -395,6 +549,7 @@ void WebReader::draw(Adafruit_GFX& display) const
     display.print(view_ == View::Article ? "Q/P Pages  Enter Links  Del Back" :
                   view_ == View::Page ? "Q/P Pages  Del Back" :
                   view_ == View::Address ? "Enter Open  Alt Back" :
+                  editingCapsule() ? "Enter Continue  Alt Back" :
                   editing() ? "Enter Search  Alt Back" : "W/S Select  Enter Open  Del Back");
 }
 
@@ -410,8 +565,10 @@ void WebReader::printStatus() const
     if (view_ == View::Article) {
         Serial.printf("Web | Article | Page: %u/%u\n", pages_.page() + 1, pages_.count());
     } else if (view_ == View::Page) {
-        Serial.printf("Web | Page | Host: %s | Page: %u/%u\n",
-                      request_.page.host, pages_.page() + 1, pages_.count());
+        Serial.printf("%s | Page | Host: %s | Page: %u/%u\n",
+                      appName(), request_.page.host, pages_.page() + 1, pages_.count());
+    } else if (view_ == View::GeminiHome) {
+        Serial.printf("Gemini | Home | Capsule: %s\n", *capsule_.host ? "configured" : "not set");
     } else {
         Serial.printf("Web | %s | Items: %u | %s\n", view_ == View::Links ? "Links" :
                       view_ == View::Results ? "Results" : "Bookmarks",

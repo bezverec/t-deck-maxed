@@ -8,13 +8,13 @@ namespace Home {
 enum class App : uint8_t {
     Wifi = 'w', Settings = 'g', Diagnostics = 'd', Radio = 'm', Recorder = 'u',
     Files = 'f', Calculator = 'c', Messages = 'k', Contacts = 'v', About = 'a', Web = 'e', PowerOff = 'p',
-    Phone = 'y', Clock = 't', Weather = 'o', Notepad = 'n', Calendar = 'b'
+    Phone = 'y', Clock = 't', Weather = 'o', Notepad = 'n', Calendar = 'b', Gemini = 'x'
 };
 
-constexpr std::array<App, 17> DefaultOrder{{
+constexpr std::array<App, 18> DefaultOrder{{
     App::Wifi, App::Settings, App::Diagnostics, App::Radio, App::Recorder,
     App::Files, App::Calculator, App::Messages, App::Contacts, App::About, App::Web, App::PowerOff, App::Phone, App::Clock,
-    App::Weather, App::Notepad, App::Calendar,
+    App::Weather, App::Notepad, App::Calendar, App::Gemini,
 }};
 constexpr int AppCount = DefaultOrder.size();
 }

@@ -113,13 +113,15 @@ unsigned readTitles(const cJSON* items, Wiki::SearchResults& results)
     return count;
 }
 
-const char* requestJson(const char* endpoint, const char* value, const std::atomic<bool>& cancelled, Json& root)
+const char* requestJson(const char* host, const char* endpoint, const char* value,
+                        const std::atomic<bool>& cancelled, Json& root)
 {
     char encoded[3 * Wiki::TitleBytes];
     encodeTitle(value, encoded);
-    static_assert(sizeof(SearchEndpoint) <= sizeof(ArticleEndpoint), "Increase the HTTP URL buffer");
+    static_assert(sizeof(SearchEndpoint) <= sizeof(ArticleEndpoint) && sizeof(Wiki::EnglishHost) <= sizeof(Wiki::Host),
+                  "Increase the HTTP URL buffer");
     char url[sizeof(Wiki::Host) + sizeof(ArticleEndpoint) + sizeof(encoded) + 10];
-    snprintf(url, sizeof(url), "https://%s%s%s", Wiki::Host, endpoint, encoded);
+    snprintf(url, sizeof(url), "https://%s%s%s", host, endpoint, encoded);
     ReaderHttp::Response response;
     if (const auto error = ReaderHttp::get(url, "application/json", MaxBody, cancelled, response)) return error;
     if (response.type != ReaderHttp::Type::Json) return "Unsupported response.";
@@ -130,11 +132,12 @@ const char* requestJson(const char* endpoint, const char* value, const std::atom
 }
 
 namespace Wiki {
-const char* fetch(const char* title, const std::atomic<bool>& cancelled, Article& article)
+const char* fetch(const char* title, const std::atomic<bool>& cancelled, Article& article, Language language)
 {
     if (!validTitle(title)) return "Unsupported article title.";
     Json root(nullptr, cJSON_Delete);
-    const auto error = requestJson(ArticleEndpoint, title, cancelled, root);
+    const auto error = requestJson(language == Language::English ? EnglishHost : Host, ArticleEndpoint, title,
+                                   cancelled, root);
     return error ? error : readArticle(root.get(), article);
 }
 
@@ -142,7 +145,7 @@ const char* search(const char* query, const std::atomic<bool>& cancelled, Search
 {
     if (!validTitle(query) || strnlen(query, QueryBytes) == QueryBytes) return "Enter a shorter search.";
     Json root(nullptr, cJSON_Delete);
-    if (const auto error = requestJson(SearchEndpoint, query, cancelled, root)) return error;
+    if (const auto error = requestJson(Host, SearchEndpoint, query, cancelled, root)) return error;
     const auto* items = cJSON_GetObjectItemCaseSensitive(
         cJSON_GetObjectItemCaseSensitive(root.get(), "query"), "prefixsearch");
     if (!cJSON_IsArray(items)) return "Search results unavailable.";

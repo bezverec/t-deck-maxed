@@ -12,9 +12,11 @@ public:
     const char* value() const { return value_; }
     bool overflowed() const { return overflow_; }
 
-    void insertPrefix()
+    void insertPrefix(const char* prefix = "https://")
     {
-        if (!value_[0]) memcpy(value_, "https://", sizeof("https://"));
+        if (!value_[0]) {
+            for (; *prefix; ++prefix) edit(*prefix);
+        }
     }
 
     bool edit(char key)

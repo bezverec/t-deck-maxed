@@ -2,14 +2,17 @@
 
 #include <cstdio>
 #include <cstring>
+#include <memory>
 
 #include "reader_http.h"
 #include "reader_pages.h"
+#include "wiki_article.h"
 
 namespace {
-constexpr const char* Hosts[] = {"example.com", "www.iana.org", "www.rfc-editor.org"};
+constexpr const char* Hosts[] = {"example.com", "www.iana.org", "www.rfc-editor.org", Wiki::EnglishHost};
 constexpr size_t MaxBody = 32 * 1024;
 constexpr char Scheme[] = "https://";
+constexpr char ArticlePath[] = "/wiki/";
 
 bool whitespace(char ch)
 {
@@ -31,6 +34,33 @@ int hexDigit(char ch)
     if (ch >= '0' && ch <= '9') return ch - '0';
     if (lower(ch) >= 'a' && lower(ch) <= 'f') return lower(ch) - 'a' + 10;
     return -1;
+}
+
+const char* readEnglishArticle(const char* path, const std::atomic<bool>& cancelled, ReaderWeb::Page& page)
+{
+    char title[Wiki::TitleBytes];
+    size_t size = 0;
+    while (*path && size + 1 < sizeof(title)) {
+        char ch = *path++;
+        if (ch == '%') {
+            const int high = hexDigit(*path);
+            const int low = high < 0 ? -1 : hexDigit(path[1]);
+            if (low < 0) return "Invalid URL escape.";
+            ch = static_cast<char>(high * 16 + low);
+            if (static_cast<unsigned char>(ch) < 32 || ch == 127) return "Invalid URL character.";
+            path += 2;
+        }
+        title[size++] = ch;
+    }
+    if (*path) return "Article title is too long.";
+    title[size] = '\0';
+    std::unique_ptr<Wiki::Article> article(new (std::nothrow) Wiki::Article);
+    if (!article) return "Not enough memory for request.";
+    if (const auto error = Wiki::fetch(title, cancelled, *article, Wiki::Language::English)) return error;
+    page.host = Wiki::EnglishHost;
+    snprintf(page.title, sizeof(page.title), "%s", article->title);
+    snprintf(page.text, sizeof(page.text), "%s", article->text);
+    return nullptr;
 }
 
 bool startsWith(const char* text, const char* prefix)
@@ -232,16 +262,18 @@ void readHtml(const char* input, ReaderWeb::Page& page)
 }
 
 namespace ReaderWeb {
-const char* parseAddress(const char* input, Address& address)
+namespace {
+const char* parseForHosts(const char* input, const char* scheme, const char* const* hosts, size_t hostCount,
+                          Address& address)
 {
     address.host = nullptr;
-    if (!startsWith(input, Scheme)) return "Enter an HTTPS address.";
     if (strlen(input) >= UrlBytes) return "Address is too long.";
 
-    const char* host = input + sizeof(Scheme) - 1;
+    const char* host = input + strlen(scheme);
     const char* path = host + strcspn(host, "/?#");
     const char* approved = nullptr;
-    for (const auto* candidate : Hosts) {
+    for (size_t i = 0; i < hostCount; ++i) {
+        const auto* candidate = hosts[i];
         if (strlen(candidate) == static_cast<size_t>(path - host) && startsWith(host, candidate)) {
             approved = candidate;
             break;
@@ -262,15 +294,37 @@ const char* parseAddress(const char* input, Address& address)
             return "Invalid URL character.";
         }
     }
-    snprintf(address.url, sizeof(address.url), "%s%s%s%.*s", Scheme, approved,
+    snprintf(address.url, sizeof(address.url), "%s%s%s%.*s", scheme, approved,
              *path == '/' ? "" : "/", static_cast<int>(end - path), path);
     address.host = approved;
     return nullptr;
+}
+}
+
+const char* parseAddress(const char* input, Address& address)
+{
+    if (!startsWith(input, Scheme)) return "Enter an HTTPS address.";
+    return parseForHosts(input, Scheme, Hosts, sizeof(Hosts) / sizeof(*Hosts), address);
+}
+
+const char* parseGeminiAddress(const char* input, const char* capsule, Address& address)
+{
+    if (!startsWith(input, GeminiScheme)) return "Enter a Gemini address.";
+    if (!capsule || !*capsule) return "Set a capsule and pin in Web.";
+    return parseForHosts(input, GeminiScheme, &capsule, 1, address);
 }
 
 const char* fetch(const Address& address, const std::atomic<bool>& cancelled, Page& page)
 {
     using ReaderHttp::Type;
+    if (!address.host) return "Domain is not approved.";
+    if (strcmp(address.host, Wiki::EnglishHost) == 0) {
+        const char* path = address.url + sizeof(Scheme) - 1 + sizeof(Wiki::EnglishHost) - 1;
+        if (strncmp(path, ArticlePath, sizeof(ArticlePath) - 1) == 0 &&
+            path[sizeof(ArticlePath) - 1] && !strchr(path, '?')) {
+            return readEnglishArticle(path + sizeof(ArticlePath) - 1, cancelled, page);
+        }
+    }
     ReaderHttp::Response response;
     if (const auto error = ReaderHttp::get(address.url, "text/plain, text/html, application/xhtml+xml",
                                            MaxBody, cancelled, response)) return error;

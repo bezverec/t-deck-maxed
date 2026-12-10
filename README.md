@@ -22,7 +22,7 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, **Web**, **Power off**, **Phone**, **Clock**, **Weather**, **Notepad**, and **Calendar** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. **Q/P** work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
+Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, **Web**, **Power off**, **Phone**, **Clock**, **Weather**, **Notepad**, **Calendar**, and **Gemini** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. **Q/P** work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
 
 Open **Settings → Tile order** to rearrange the Home tiles. Tap a row and use **Up/Down**, or select it with **W/S** and move it with **A/D**. Use **Prev/Next** or **Q/P** to browse the rest of the list. **Save** or **Enter** applies the order and keeps it across restarts. **Default** restores the original order in the editor. Save to apply it, or use **Cancel** or **Del** to discard changes.
 
@@ -117,7 +117,15 @@ The Wikipedia view reads introductions and related titles from the Czech Wikiped
 
 Tap **U URL** or press **U** on the bookmark or results list. Enter a full HTTPS address and tap **Open** or press **Enter**. Tap **Insert https://** to start with the prefix. Hold **Shift** for punctuation and numbers. **Sym** cycles through lowercase, uppercase, and extra symbols. **Del** erases a character and **Alt** goes back. Read with **Prev/Next** or **Q/P**.
 
-The approved hostnames are **example.com**, **www.iana.org**, and **www.rfc-editor.org**. Try the IANA help page for HTML or RFC 1149 for plain text. The reader displays the source and up to 8 KiB of extracted text in its built-in font, and caps the downloaded body at 32 KiB. It verifies TLS certificates and loads only the entered HTTPS address on port 443. Redirects are blocked, and images, styles, scripts, and linked pages are never fetched automatically. Addresses stay in RAM and are omitted from serial diagnostics. [IANA help page](https://www.iana.org/help/example-domains) · [RFC 1149](https://www.rfc-editor.org/rfc/rfc1149.txt)
+The approved hostnames are **example.com**, **www.iana.org**, **www.rfc-editor.org**, and **en.wikipedia.org**. Try the IANA help page for HTML or RFC 1149 for plain text. The reader displays the source and up to 8 KiB of extracted text in its built-in font, and caps the downloaded body at 32 KiB. It verifies TLS certificates and connects only to the approved HTTPS host on port 443. HTTP redirects are blocked, and images, styles, scripts, and linked pages are never fetched automatically. Addresses stay in RAM and are omitted from serial diagnostics. [IANA help page](https://www.iana.org/help/example-domains) · [RFC 1149](https://www.rfc-editor.org/rfc/rfc1149.txt)
+
+For a direct English Wikipedia article URL such as `https://en.wikipedia.org/wiki/Electronic_paper`, the reader requests a short plain-text introduction from the MediaWiki API on the same host. Built-in bookmarks and **Find** use Czech Wikipedia. [Electronic paper](https://en.wikipedia.org/wiki/Electronic_paper)
+
+## Gemini experiment
+
+Open **Gemini** from its Home tile or press **X**. Choose **Setup** or press **G** and enter one capsule hostname and the SHA-256 fingerprint of its TLS certificate from a source you trust. The fingerprint accepts 64 hexadecimal digits, with or without colons. Tap **Clear pin** or press **Mic** on the hostname screen to remove the saved capsule. Choose **URL** or press **U** to open the address editor with the configured capsule already filled in. A configured IPv4 address can be used for a local test fixture.
+
+The client uses TLS 1.2 over TCP port 1965. It checks the pinned leaf certificate and its dates before sending the URL. A changed certificate requires a fresh verified fingerprint. The reader accepts UTF‑8 Gemtext and UTF‑8 or ASCII plain text up to 8 KiB. It displays headings and link labels, blocks redirects, and stops at input requests or requests for a client certificate. HTTPS pages use the HTTPS allowlist and certificate bundle. [Gemini specification](https://geminiprotocol.net/docs/protocol-specification.gmi) · [Gemtext overview](https://geminiprotocol.net/docs/gemtext.gmi)
 
 ## Internet Radio
 
@@ -226,6 +234,7 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 1. Audio through the ES8311. The Audio app provides a speaker test, volume, and short recordings in RAM.
 2. microSD. Recorder saves and opens WAV clips on the card. Files browses folders and streams PCM WAV from the list. Verify pagination, navigation, and playback with a physical card.
    - Files can export contacts, call history, and the received SMS and LoRa inboxes. Consider an opt-in microSD storage option, import, and export for notes and calendar events.
+   - Add shared microSD storage for apps that need extra capacity or offline data. Enable it per app, keep essential settings in internal flash, and report when a configured card is missing.
 3. Power and field testing. Measure battery use while locked and verify GPS and GPS time sync outdoors.
    - Plan the locked power policy alongside incoming LoRa messages and cellular calls. In normal mode, keep the LoRa receiver listening and the cellular modem registered when those services are enabled. Verify on hardware that a LoRa receive interrupt and the modem's ring indication can wake the ESP32 and deliver an alert while the keypad stays locked. Keep the processor awake for an enabled service until that wake path passes testing.
    - Lock mode now offers **Normal** and **Power saver**. LoRa can stay online in **Normal**. Extend the mode status when cellular reception is added.
@@ -233,7 +242,9 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 4. Weather. The lock screen shows cached current conditions and a three-day forecast for a city found by name, a preset city, or GPS location. [Open-Meteo Forecast API](https://open-meteo.com/en/docs) · [Geocoding API](https://open-meteo.com/en/docs/geocoding-api)
 5. Internet radio. Audio streams four built-in Czech Radio stations over Wi-Fi using the shared volume and output controls.
 6. Games and experiments.
-   - Web reader. The prototype displays articles and links from Czech Wikipedia and opens plain text and simple HTML from approved HTTPS hosts. Assess reading and navigation on the e-paper before expanding the set of sources.
+   - Web reader. The prototype displays articles and links from Czech Wikipedia, previews English Wikipedia articles from direct URLs, and opens plain text and simple HTML from approved HTTPS hosts. Assess reading and navigation on the e-paper before expanding the set of sources.
+   - Gemini. The read-only prototype displays Gemtext and plain text from one capsule with a saved certificate pin. Explore opening selected links on that capsule and improving certificate rollover.
+   - Offline reading. Add an opt-in microSD cache for Web and Gemini with a **Save for offline** action, bounded storage, and a way to clear saved pages. If larger documents become a priority, stream them to a temporary file and paginate from the card with explicit download and storage limits.
    - E-books. Files opens DRM-free EPUB text offline using the same pagination as Web. Verify reading and page turns with a physical microSD card.
    - Doom. Portrait display testing is on hold after the initial e-paper experiment.
    - Snake. Build our own grid-based game for the thumb keyboard, with a paced mode and redraws limited to the changed cells where possible.

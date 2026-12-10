@@ -4,8 +4,9 @@
 #include <esp_http_client.h>
 #include <esp_tls.h>
 #include <mbedtls/ssl.h>
-#include <array>
 #include <strings.h>
+
+#include "reader_tls.h"
 
 extern "C" esp_err_t esp_crt_bundle_attach(void* config);
 #ifndef MBEDTLS_HAVE_TIME_DATE
@@ -17,26 +18,12 @@ constexpr uint32_t TimeoutMs = 8000;
 constexpr char Agent[] = "T-Deck-MAXed/0.29.01 (https://github.com/bezverec/t-deck-maxed)";
 
 #ifndef MBEDTLS_HAVE_TIME_DATE
-std::array<int, 6> certificateTime(const mbedtls_x509_time& value)
-{
-    return {value.year, value.mon, value.day, value.hour, value.min, value.sec};
-}
-
 int verifyCertificate(void* context, mbedtls_x509_crt* cert, int depth, uint32_t* flags)
 {
     const int result = esp_crt_verify_callback(context, cert, depth, flags);
     if (result != 0) return result;
 
-    const time_t epoch = time(nullptr);
-    tm utc{};
-    if (!gmtime_r(&epoch, &utc)) {
-        *flags |= MBEDTLS_X509_BADCERT_OTHER;
-        return 0;
-    }
-    const std::array<int, 6> now{utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min,
-                                 utc.tm_sec};
-    if (now < certificateTime(cert->valid_from)) *flags |= MBEDTLS_X509_BADCERT_FUTURE;
-    if (now > certificateTime(cert->valid_to)) *flags |= MBEDTLS_X509_BADCERT_EXPIRED;
+    *flags |= ReaderTls::dateFlags(*cert, time(nullptr));
     return 0;
 }
 #endif
