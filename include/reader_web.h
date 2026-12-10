@@ -23,6 +23,7 @@ struct Link {
 struct Page {
     char host[HostBytes]{};
     char title[160]{};
+    char url[UrlBytes + 1]{};
     char text[8193]{};
     Link links[MaxLinks]{};
     unsigned linkCount = 0;

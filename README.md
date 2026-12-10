@@ -144,6 +144,8 @@ The client uses TLS 1.2 over TCP port 1965. It checks the saved leaf fingerprint
 
 On a Gemtext page, tap **Links** or press **L** or **Enter**, then select a Gemini link by touch or with **W/S** and **Enter**. Use **Q/P** to page through the list. Relative links resolve against the loaded page and links to a new capsule use the same trust prompt as a typed address. **Back** or **Del** restores the previous page at its original reading position. The reader keeps up to three previous pages in memory.
 
+On an open Gemini page, tap **Bookmark** or press **B** to save its title and address. From the Gemini start screen, open **Bookmarks** or press **B**. Tap an entry or select it with **W/S** and **Enter** to reopen the page. Select **D Remove** or press **D**, then confirm to remove a bookmark. Up to 12 bookmarks are kept in internal storage across restarts. Opening a bookmark downloads the page and applies the usual Gemini certificate checks.
+
 The reader accepts UTF‑8 Gemtext and UTF‑8 or ASCII plain text up to 8 KiB. It displays headings and link labels, blocks redirects, and stops at input requests or requests for a client certificate. HTTPS pages use the Web reader's HTTPS allowlist and certificate bundle. [Gemini specification](https://geminiprotocol.net/docs/protocol-specification.gmi) · [Gemtext specification](https://geminiprotocol.net/docs/gemtext-specification.gmi)
 
 ### Offline reading

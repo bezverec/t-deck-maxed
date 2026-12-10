@@ -3,6 +3,7 @@
 #include <Adafruit_GFX.h>
 #include <memory>
 
+#include "gemini_bookmarks.h"
 #include "gemini_reader.h"
 #include "keypad_layout.h"
 #include "reader_offline.h"
@@ -31,7 +32,7 @@ private:
     enum class View {
         Bookmarks, Search, Results, Article, Links, Address, Page, GeminiHome, CapsuleHost, CapsulePin,
         OfflineList, OfflinePage, OfflineDelete, PageLinks, ApproveDomain, Domains, ForgetDomain,
-        TrustCapsule, ChangedCertificate, ForgetCapsule
+        TrustCapsule, ChangedCertificate, ForgetCapsule, GeminiBookmarks, RemoveBookmark
     };
     enum class Keyboard { Letters, Symbols, Extra };
     enum class RequestKind { Article, Search, Page, Gemini, ProbeCapsule };
@@ -76,6 +77,8 @@ private:
     void acceptCapsule();
     void forgetCapsule();
     void drawCapsulePrompt(Adafruit_GFX& display) const;
+    void saveBookmark();
+    void removeBookmark();
     bool editingCapsule() const { return view_ == View::CapsuleHost || view_ == View::CapsulePin; }
     const char* appName() const { return mode_ == Mode::Gemini ? "Gemini" : "Web"; }
     void insertCapsuleAddress();
@@ -102,6 +105,7 @@ private:
     View searchOrigin_ = View::Bookmarks;
     View addressOrigin_ = View::Bookmarks;
     View approvalOrigin_ = View::Bookmarks;
+    View pageOrigin_ = View::Address;
     Wiki::Article article_;
     Wiki::SearchResults results_;
     HistoryEntry history_[HistorySize];
@@ -122,9 +126,11 @@ private:
     bool uppercase_ = false;
     unsigned selected_ = 0;
     unsigned originSelection_ = 0;
+    unsigned pageOriginSelection_ = 0;
     char query_[Wiki::QueryBytes]{};
     WebAddressInput address_;
     WebAddressInput capsuleInput_;
+    Gemini::Bookmarks geminiBookmarks_;
     Gemini::TrustStore trustedCapsules_;
     Gemini::Capsule draftCapsule_;
     bool trustStoreReady_ = false;

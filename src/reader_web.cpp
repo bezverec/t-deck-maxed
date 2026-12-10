@@ -383,7 +383,7 @@ bool normalizeWebHost(const char* first, const char* last, char (&host)[HostByte
 const char* parseUrl(const char* input, const char* scheme, bool gemini, Address& address)
 {
     address.host[0] = '\0';
-    if (strlen(input) >= UrlBytes) return "Address is too long.";
+    if (strlen(input) >= sizeof(address.url)) return "Address is too long.";
     const char* host = input + strlen(scheme);
     const char* path = host + strcspn(host, "/?#");
     char name[HostBytes];
@@ -412,8 +412,9 @@ const char* parseUrl(const char* input, const char* scheme, bool gemini, Address
             return "Invalid URL character.";
         }
     }
-    snprintf(address.url, sizeof(address.url), "%s%s%s%.*s", scheme, name,
-             *path == '/' ? "" : "/", static_cast<int>(end - path), path);
+    const int written = snprintf(address.url, sizeof(address.url), "%s%s%s%.*s", scheme, name,
+                                 *path == '/' ? "" : "/", static_cast<int>(end - path), path);
+    if (written < 0 || static_cast<size_t>(written) >= sizeof(address.url)) return "Address is too long.";
     snprintf(address.host, sizeof(address.host), "%s", name);
     return nullptr;
 }
