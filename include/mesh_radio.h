@@ -35,9 +35,23 @@ struct Profile {
     uint8_t slot;
 };
 
+struct Signal {
+    static constexpr int16_t UnknownSnr = INT16_MIN;
+    static constexpr uint8_t UnknownHops = UINT8_MAX;
+    int16_t rssi = 0;
+    int16_t snrQuarter = UnknownSnr;
+    uint8_t hops = UnknownHops;
+    bool available = false;
+};
+
+enum class Delivery : uint8_t {
+    Received, Queued, Sending, Transmitted, Relayed, AwaitingAck,
+    VerifiedAck, UnverifiedAck, NoAck, RoutingError, Failed, Cancelled
+};
+
 struct Message {
     uint32_t from;
-    int16_t rssi;
+    Signal signal;
     Preset preset;
     bool direct;
     bool encrypted;
@@ -48,6 +62,7 @@ struct Message {
     uint32_t peer;
     uint8_t slot;
     uint32_t channelToken;
+    Delivery delivery;
 };
 
 void beginIdentity();
@@ -60,6 +75,9 @@ bool save(const Settings& settings);
 const MeshChannel::Secondary& secondary();
 bool saveSecondary(const char* name, const MeshPacket::GroupKey& key);
 bool removeSecondary();
+bool channelMuted(bool secondary);
+bool setChannelMuted(bool secondary, bool muted);
+bool alertsFor(const Message& message);
 const char* channelName(Preset preset);
 Profile profile(Preset preset, uint8_t slot = 0);
 uint8_t slotCount(Preset preset);
@@ -67,13 +85,14 @@ const char* status();
 void printStatus();
 unsigned messageCount();
 unsigned unreadCount();
-uint32_t receivedTextCount();
+uint32_t alertCount();
 void markRead(unsigned offset);
 void flushInbox(bool force = false);
 uint32_t revision();
 const Message* message(unsigned offset);
 unsigned sentMessageCount();
 const Message* sentMessage(unsigned offset);
+const char* deliveryLabel(Delivery delivery);
 unsigned reactionGlyphs(const Message& message, uint32_t* glyphs, unsigned capacity);
 bool canReact(const Message& message);
 const char* queueReaction(const Message& message, const char* text);

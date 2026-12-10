@@ -13,7 +13,10 @@
 #include "board_io.h"
 #include "board_pins.h"
 #include "mesh_inbox.h"
+#include "mesh_delivery.h"
 #include "mesh_text.h"
+
+#include <cmath>
 
 namespace MeshRadio {
 namespace {
@@ -31,6 +34,7 @@ constexpr char LegacySettingsKey[] = "settings-v1";
 constexpr char PrivateKeyName[] = "x25519-v1";
 constexpr char PeersKey[] = "peers-v1";
 constexpr char SecondaryKey[] = "secondary-v1";
+constexpr char MuteKey[] = "mute-v1";
 constexpr size_t LegacyFields = offsetof(Settings, externalAntenna);
 constexpr size_t LegacySize = (LegacyFields + alignof(Settings) - 1) / alignof(Settings) * alignof(Settings);
 constexpr size_t OldFields = offsetof(Settings, publicRelay);
@@ -40,6 +44,7 @@ Module module(Board::RadioCs, Board::RadioIrq, Board::RadioReset, Board::RadioBu
 SX1262 radio(&module);
 Settings config{};
 MeshChannel::Secondary secondaryChannel{};
+uint8_t muteMask = 0;
 bool suspended = false;
 bool powered = false;
 bool listening = false;
@@ -52,7 +57,7 @@ uint32_t rxFrames = 0;
 uint32_t crcErrors = 0;
 uint32_t sent = 0;
 uint32_t changes = 0;
-uint32_t receivedTexts = 0;
+uint32_t pendingAlerts = 0;
 uint32_t nextTx = 0;
 uint32_t txDeadline = 0;
 uint32_t txStartedAt = 0;
@@ -88,10 +93,7 @@ DirectSend directSend{};
 
 Inbox inbox;
 Reactions reactions;
-constexpr unsigned SentCapacity = 6;
-Message sentMessages[SentCapacity]{};
-unsigned sentNext = 0;
-unsigned sentCount = 0;
+SentHistory sentHistory;
 Message queuedMessage{};
 uint32_t queuedReactionTo = 0;
 struct Sender {
@@ -143,9 +145,11 @@ void changeNotice(const char* text)
 
 void cancelTransmission()
 {
+    if (sentHistory.set(queuedMessage.packetId, Delivery::Cancelled)) ++changes;
     queuedMessage.packetId = 0;
     for (auto& ack : ackQueue) ack = {};
     if (directSend.id) {
+        sentHistory.set(directSend.id, Delivery::Cancelled);
         directSend = {};
         changeNotice("Direct send cancelled");
     }
@@ -305,12 +309,13 @@ Seen& rememberPacket(const MeshPacket::Header& header, uint32_t now)
     return entry;
 }
 
-void rememberMessage(const MeshPacket::Header& header, const MeshPacket::Received& packet, int16_t rssi,
+void rememberMessage(const MeshPacket::Header& header, const MeshPacket::Received& packet, const Signal& signal,
                      uint32_t channelToken)
 {
     Message incoming{};
     incoming.from = header.from;
-    incoming.rssi = rssi;
+    incoming.signal = signal;
+    incoming.delivery = Delivery::Received;
     incoming.preset = config.preset;
     incoming.direct = header.to == localNode;
     incoming.peer = incoming.direct ? header.from : MeshPacket::Broadcast;
@@ -328,14 +333,14 @@ void rememberMessage(const MeshPacket::Header& header, const MeshPacket::Receive
         return;
     }
     incoming.unread = !packet.reaction;
-    if (incoming.unread) ++receivedTexts;
+    if (incoming.unread && alertsFor(incoming)) ++pendingAlerts;
     strlcpy(incoming.text, packet.text, sizeof(incoming.text));
     inbox.add(incoming, header.id);
     ++changes;
     // Keep received message contents out of the serial log.
     Serial.printf("Mesh | %s received | %s | RSSI %d dBm | Inbox %u\n",
                   channelToken ? "Private text" : incoming.encrypted ? "Encrypted DM" : incoming.direct ? "Channel DM" : "Text",
-                  channelName(incoming.preset), rssi, inbox.size());
+                  channelName(incoming.preset), signal.rssi, inbox.size());
 }
 
 void stageMessage(uint32_t packetId, uint32_t peer, const char* text, uint32_t reactionTo,
@@ -350,8 +355,10 @@ void stageMessage(uint32_t packetId, uint32_t peer, const char* text, uint32_t r
     queuedMessage.preset = config.preset;
     queuedMessage.slot = profile(config.preset, config.frequencySlot).slot;
     queuedMessage.channelToken = channelToken;
+    queuedMessage.delivery = Delivery::Queued;
     strlcpy(queuedMessage.text, text, sizeof(queuedMessage.text));
     queuedReactionTo = reactionTo;
+    if (!reactionTo) sentHistory.add(queuedMessage, pending, pendingLength);
 }
 
 void recordSentMessage()
@@ -362,9 +369,7 @@ void recordSentMessage()
         reactions.add(queuedMessage, queuedReactionTo, MeshText::next(text));
         Serial.println("Mesh | Reaction transmitted");
     } else {
-        sentMessages[sentNext] = queuedMessage;
-        sentNext = (sentNext + 1) % SentCapacity;
-        if (sentCount < SentCapacity) ++sentCount;
+        sentHistory.set(queuedMessage.packetId, queuedMessage.direct ? Delivery::AwaitingAck : Delivery::Transmitted);
         if (queuedMessage.channelToken) Serial.println("Mesh | Private text transmitted");
     }
     queuedMessage.packetId = 0;
@@ -412,6 +417,7 @@ const char* queue(size_t length, Transmission kind = Transmission::User)
 
 void sendFailed(const char* status)
 {
+    if (sentHistory.set(queuedMessage.packetId, Delivery::Failed)) ++changes;
     queuedMessage.packetId = 0;
     if (userTransmission()) changeNotice(status);
     if (txKind == Transmission::Direct) directSend = {};
@@ -440,6 +446,7 @@ void trySend(uint32_t now)
         return;
     }
     transmitting = true;
+    sentHistory.set(queuedMessage.packetId, Delivery::Sending);
     listening = false;
     txDeadline = now + airtimeMs * 2 + 500;
     // Leave at least nine packet times of silence after each transmission (10% duty cycle).
@@ -571,10 +578,11 @@ void stageAck(uint32_t now)
     }
 }
 
-void acceptReceipt(const MeshPacket::Header& header, const MeshPacket::Received& packet)
+void acceptReceipt(const MeshPacket::Header& header, const MeshPacket::Received& packet, const Signal& signal)
 {
     if (!directSend.sentAt || header.from != directSend.to || packet.requestId != directSend.id) return;
     if (packet.routingError) {
+        sentHistory.set(directSend.id, Delivery::RoutingError, &signal);
         changeNotice("Peer reported a routing error");
         directSend = {};
         return;
@@ -582,6 +590,7 @@ void acceptReceipt(const MeshPacket::Header& header, const MeshPacket::Received&
     const auto* key = packet.hasAckProof ? keyFor(header.from) : nullptr;
     const bool proven = header.encryptedDirect() || (key && MeshPacket::verifyAck(packet, header, *key));
     if (packet.hasAckProof && !proven) return;
+    sentHistory.set(directSend.id, proven ? Delivery::VerifiedAck : Delivery::UnverifiedAck, &signal);
     directSend = {};
     changeNotice(proven ? "Delivered to peer" : "Peer ACK (unverified)");
     Serial.println(proven ? "Mesh | Direct ACK verified" : "Mesh | Direct ACK without proof");
@@ -599,10 +608,10 @@ const char* queueNodeInfoTo(uint32_t to, uint32_t requestId, uint8_t hops)
 }
 
 void accept(uint8_t* frame, size_t length, const MeshPacket::Header& header,
-            const MeshPacket::Received& packet, int16_t rssi, uint32_t channelToken)
+            const MeshPacket::Received& packet, const Signal& signal, uint32_t channelToken)
 {
     if (packet.type == MeshPacket::Type::Routing) {
-        acceptReceipt(header, packet);
+        acceptReceipt(header, packet, signal);
         return;
     }
     const uint32_t now = millis();
@@ -619,7 +628,7 @@ void accept(uint8_t* frame, size_t length, const MeshPacket::Header& header,
     }
 
     if (!seenBefore && !inbox.contains(header.from, header.id)) {
-        rememberMessage(header, packet, rssi, channelToken);
+        rememberMessage(header, packet, signal, channelToken);
     }
     if (header.to == MeshPacket::Broadcast && header.hops < header.startHops) seenEntry.relayOffered = true;
     if (!channelToken && !seenEntry.relayOffered && config.transmit && config.publicRelay && !pendingLength &&
@@ -720,11 +729,14 @@ void begin()
         config = candidate;
     }
     Preferences channels;
-    if (channels.begin(Namespace, true) && channels.isKey(SecondaryKey) &&
-        (channels.getBytes(SecondaryKey, &secondaryChannel, sizeof(secondaryChannel)) != sizeof(secondaryChannel) ||
-         !secondaryChannel.token || !MeshChannel::validName(secondaryChannel.name) ||
-         !MeshPacket::validGroupKey(secondaryChannel.key))) {
-        secondaryChannel = {};
+    if (channels.begin(Namespace, true)) {
+        if (channels.isKey(SecondaryKey) &&
+            (channels.getBytes(SecondaryKey, &secondaryChannel, sizeof(secondaryChannel)) != sizeof(secondaryChannel) ||
+             !secondaryChannel.token || !MeshChannel::validName(secondaryChannel.name) ||
+             !MeshPacket::validGroupKey(secondaryChannel.key))) {
+            secondaryChannel = {};
+        }
+        muteMask = channels.getUChar(MuteKey, 0) & 3;
     }
     loadPeers();
     inbox.begin();
@@ -756,6 +768,7 @@ static bool updateSecondary(const MeshChannel::Secondary& next)
     }
     if (pendingLength && queuedMessage.packetId && queuedMessage.channelToken) {
         pendingLength = 0;
+        sentHistory.set(queuedMessage.packetId, Delivery::Cancelled);
         queuedMessage = {};
         changeNotice("Private send cancelled");
     }
@@ -784,6 +797,28 @@ bool saveSecondary(const char* name, const MeshPacket::GroupKey& key)
 bool removeSecondary()
 {
     return updateSecondary({});
+}
+
+bool channelMuted(bool secondary)
+{
+    return muteMask & (secondary ? 2 : 1);
+}
+
+bool setChannelMuted(bool secondary, bool muted)
+{
+    const uint8_t bit = secondary ? 2 : 1;
+    const uint8_t next = muted ? muteMask | bit : muteMask & ~bit;
+    if (next == muteMask) return true;
+    Preferences prefs;
+    if (!prefs.begin(Namespace, false) || prefs.putUChar(MuteKey, next) != sizeof(next)) return false;
+    muteMask = next;
+    ++changes;
+    return true;
+}
+
+bool alertsFor(const Message& message)
+{
+    return message.direct || !channelMuted(message.channelToken != 0);
 }
 
 bool save(const Settings& candidate)
@@ -872,6 +907,7 @@ void poll()
     const size_t length = radio.getPacketLength();
     const int16_t result = radio.readData(frame, sizeof(frame));
     const int16_t rssi = lroundf(radio.getRSSI());
+    const float snr = radio.getSNR();
     listen();
     if (result != RADIOLIB_ERR_NONE) {
         ++crcErrors;
@@ -880,7 +916,19 @@ void poll()
     ++rxFrames;
     MeshPacket::Header header{};
     if (!MeshPacket::readHeader(frame, length, header) || (config.ignoreMqtt && header.viaMqtt) ||
-        (header.to != MeshPacket::Broadcast && header.to != localNode) || header.from == localNode) {
+        (header.to != MeshPacket::Broadcast && header.to != localNode)) {
+        return;
+    }
+    Signal signal;
+    signal.rssi = rssi;
+    signal.snrQuarter = std::isfinite(snr) ? lroundf(snr * 4) : Signal::UnknownSnr;
+    signal.hops = receivedHops(header);
+    signal.available = true;
+    if (header.from == localNode) {
+        if (sentHistory.observeRelay(header, frame, length, signal)) {
+            ++changes;
+            Serial.println("Mesh | Broadcast relay heard");
+        }
         return;
     }
     if (pendingLength && txKind == Transmission::Relay && header.from == relayFrom && header.id == relayId &&
@@ -896,9 +944,9 @@ void poll()
                                                  privatePacket, nullptr, &secondaryChannel.key);
     // The on-air hash is eight bits. Drop a frame if both keys yield a valid packet.
     if (publicMatch && !privateMatch) {
-        accept(frame, length, header, packet, rssi, 0);
+        accept(frame, length, header, packet, signal, 0);
     } else if (privateMatch && !publicMatch && privatePacket.type == MeshPacket::Type::Text) {
-        accept(frame, length, header, privatePacket, rssi, secondaryChannel.token);
+        accept(frame, length, header, privatePacket, signal, secondaryChannel.token);
     }
 }
 
@@ -915,6 +963,7 @@ void update()
         return;
     }
     if (directSend.sentAt && now - directSend.sentAt >= AckTimeoutMs) {
+        sentHistory.set(directSend.id, Delivery::NoAck);
         directSend = {};
         changeNotice("Sent, no peer ACK");
     }
@@ -968,6 +1017,8 @@ void printStatus()
                   config.ignoreMqtt ? "ignored" : "allowed");
     Serial.printf("Mesh PKI | Identity %s | Known peers %u\n", identityReady ? "ready" : "unavailable", peerCount());
     Serial.printf("Mesh | Private channel | %s\n", secondaryChannel.token ? "Configured" : "Off");
+    Serial.printf("Mesh mute | Public: %s | Private: %s\n", channelMuted(false) ? "On" : "Off",
+                  channelMuted(true) ? "On" : "Off");
     Serial.printf("Mesh delivery | Slot %u (%s) | ACK %s | Sent %lu | Skipped %lu | Public relay %s | Relayed %lu\n",
                   modem.slot, config.frequencySlot ? "fixed" : "auto", config.transmit ? "enabled" : "TX off",
                   static_cast<unsigned long>(ackSent), static_cast<unsigned long>(ackSkipped),
@@ -984,9 +1035,9 @@ unsigned unreadCount()
     return inbox.unreadCount();
 }
 
-uint32_t receivedTextCount()
+uint32_t alertCount()
 {
-    return receivedTexts;
+    return pendingAlerts;
 }
 
 void markRead(unsigned offset)
@@ -1011,12 +1062,12 @@ const Message* message(unsigned offset)
 
 unsigned sentMessageCount()
 {
-    return sentCount;
+    return sentHistory.size();
 }
 
 const Message* sentMessage(unsigned offset)
 {
-    return offset < sentCount ? &sentMessages[(sentNext + SentCapacity - 1 - offset) % SentCapacity] : nullptr;
+    return sentHistory.at(offset);
 }
 
 unsigned reactionGlyphs(const Message& message, uint32_t* glyphs, unsigned capacity)

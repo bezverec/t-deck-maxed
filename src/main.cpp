@@ -117,7 +117,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.48.00";
+constexpr char FirmwareVersion[] = "v00.49.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -231,7 +231,7 @@ struct LockSleepStatus {
 };
 LockSleepStatus lockSleep;
 uint32_t displayedMeshRevision = 0;
-uint32_t noticedMeshTexts = 0;
+uint32_t noticedMeshAlerts = 0;
 
 struct AtReply {
     bool ok = false;
@@ -3507,9 +3507,9 @@ void loop()
     if (phoneRefreshPending) refreshPhone();
     updatePhone();
     updateSms();
-    const uint32_t receivedTexts = MeshRadio::receivedTextCount();
-    if (receivedTexts != noticedMeshTexts) {
-        noticedMeshTexts = receivedTexts;
+    const uint32_t meshAlerts = MeshRadio::alertCount();
+    if (meshAlerts != noticedMeshAlerts) {
+        noticedMeshAlerts = meshAlerts;
         notifications.receive(NotificationSettings::Source::LoRa);
     }
     if (screen != Screen::Locked || !lockSleep.powerSaving) {

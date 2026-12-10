@@ -147,7 +147,7 @@ void lora(FILE* file, unsigned count)
         fputs(",\"preset\":", file);
         jsonString(file, MeshRadio::channelName(message.preset));
         fprintf(file, ",\"rssi_dbm\":%d,\"direct\":%s,\"encrypted\":%s,\"reaction\":%s,\"unread\":%s,\"text\":",
-                message.rssi, jsonBool(message.direct), jsonBool(message.encrypted), jsonBool(message.reaction),
+                message.signal.rssi, jsonBool(message.direct), jsonBool(message.encrypted), jsonBool(message.reaction),
                 jsonBool(message.unread));
         jsonString(file, message.text);
         fputc('}', file);

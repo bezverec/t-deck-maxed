@@ -21,7 +21,7 @@ private:
     enum class Editor : uint8_t { None, Name, ShortName, Message, Reaction, ChannelName, ChannelKey };
     enum Row : uint8_t { Enabled, Preset, Name, ShortName, Transmit, Hops, SendGap, Announce,
                          Power, Boost, Preview, Antenna, MqttFilter, FrequencySlot, PublicRelay, RadioDetails,
-                         PrivateChannel, RowCount };
+                         PrivateChannel, ChannelMute, RowCount };
     void select(int row);
     void adjust(int direction);
     void openEditor(Editor editor, const char* initial);
@@ -33,6 +33,12 @@ private:
     void toggleChannel();
     void channelSetupKey(char key);
     void drawChannelSetup(Adafruit_GFX& display) const;
+    void muteKey(char key);
+    void drawMuteSettings(Adafruit_GFX& display) const;
+    void openMessageInfo();
+    void printMessageInfo() const;
+    const MeshRadio::Message& detailMessage() const;
+    void drawMessageInfo(Adafruit_GFX& display) const;
     void startReaction();
     void cancelPicker();
     void insertEmoji(unsigned index);
@@ -56,9 +62,12 @@ private:
     bool emojiPicker_ = false;
     bool sentView_ = false;
     bool channelSetup_ = false;
+    bool muteSettings_ = false;
+    bool messageInfo_ = false;
     bool confirmRemoval_ = false;
     unsigned emojiSelection_ = 0;
     MeshRadio::Message reactionTarget_{};
+    MeshRadio::Message detailSnapshot_{};
     int row_ = 0;
     int first_ = 0;
     unsigned selected_ = 0;

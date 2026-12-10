@@ -11,6 +11,7 @@ constexpr char KeyFormat[] = "lr-msg-%02u";
 constexpr uint8_t LegacyVersion = 1;
 constexpr uint8_t Version = 2;
 constexpr uint8_t PrivateVersion = 3;
+constexpr uint8_t SignalVersion = 4;
 constexpr uint8_t Direct = 1U << 0;
 constexpr uint8_t Encrypted = 1U << 1;
 constexpr uint8_t Reaction = 1U << 2;
@@ -30,7 +31,8 @@ static_assert(sizeof(Record) == 16, "LoRa inbox record layout");
 constexpr size_t HeaderSize = 1 + sizeof(Record);
 constexpr size_t TextStart = HeaderSize + 1;
 constexpr size_t PrivateTextStart = TextStart + sizeof(uint32_t);
-constexpr size_t MaxRecordSize = PrivateTextStart + sizeof(MeshRadio::Message::text);
+constexpr size_t SignalTextStart = PrivateTextStart + sizeof(int16_t) + 1;
+constexpr size_t MaxRecordSize = SignalTextStart + sizeof(MeshRadio::Message::text);
 }
 
 namespace MeshRadio {
@@ -52,11 +54,13 @@ bool Inbox::load()
         if (!prefs.isKey(key)) continue;
         const size_t size = prefs.getBytesLength(key);
         if (size <= HeaderSize || size > sizeof(data) || prefs.getBytes(key, data, sizeof(data)) != size ||
-            (data[0] != Version && data[0] != LegacyVersion && data[0] != PrivateVersion)) {
+            (data[0] != Version && data[0] != LegacyVersion && data[0] != PrivateVersion &&
+             data[0] != SignalVersion)) {
             complete = false;
             continue;
         }
-        const size_t textStart = data[0] == PrivateVersion ? PrivateTextStart :
+        const size_t textStart = data[0] == SignalVersion ? SignalTextStart :
+                                 data[0] == PrivateVersion ? PrivateTextStart :
                                  data[0] == Version ? TextStart : HeaderSize;
         if (size <= textStart || size - textStart > sizeof(Message::text) ||
             memchr(data + textStart, 0, size - textStart) != data + size - 1) {
@@ -70,9 +74,9 @@ bool Inbox::load()
             continue;
         }
         uint32_t channelToken = 0;
-        if (data[0] == PrivateVersion) {
+        if (data[0] == PrivateVersion || data[0] == SignalVersion) {
             memcpy(&channelToken, data + TextStart, sizeof(channelToken));
-            if (!channelToken || (record.flags & (Direct | Encrypted))) {
+            if ((data[0] == PrivateVersion && !channelToken) || (channelToken && (record.flags & (Direct | Encrypted)))) {
                 complete = false;
                 continue;
             }
@@ -85,7 +89,14 @@ bool Inbox::load()
         entry.slot = slot;
         usedSlots_ |= 1U << slot;
         item.from = record.sender;
-        item.rssi = record.rssi;
+        item.signal.rssi = record.rssi;
+        item.signal.available = true;
+        if (data[0] == SignalVersion) {
+            memcpy(&item.signal.snrQuarter, data + PrivateTextStart, sizeof(item.signal.snrQuarter));
+            const uint8_t hops = data[SignalTextStart - 1];
+            item.signal.hops = hops <= 7 ? hops : Signal::UnknownHops;
+        }
+        item.delivery = Delivery::Received;
         item.preset = static_cast<Preset>(record.preset);
         item.direct = record.flags & Direct;
         item.peer = item.direct ? item.from : MeshPacket::Broadcast;
@@ -115,20 +126,21 @@ bool Inbox::save()
         auto& entry = entries_[index(i - 1)];
         if (!entry.dirty) continue;
         const auto& item = entry.message;
-        data[0] = item.channelToken ? PrivateVersion : Version;
+        data[0] = SignalVersion;
         const uint8_t flags = (item.direct ? Direct : 0) | (item.encrypted ? Encrypted : 0) |
                               (item.reaction ? Reaction : 0) | (item.unread ? Unread : 0);
-        const Record record{entry.sequence, item.from, item.packetId, item.rssi,
+        const Record record{entry.sequence, item.from, item.packetId, item.signal.rssi,
                             static_cast<uint8_t>(item.preset), flags};
         memcpy(data + 1, &record, sizeof(record));
         data[HeaderSize] = item.slot;
-        const size_t textStart = item.channelToken ? PrivateTextStart : TextStart;
-        if (item.channelToken) memcpy(data + TextStart, &item.channelToken, sizeof(item.channelToken));
+        memcpy(data + TextStart, &item.channelToken, sizeof(item.channelToken));
+        memcpy(data + PrivateTextStart, &item.signal.snrQuarter, sizeof(item.signal.snrQuarter));
+        data[SignalTextStart - 1] = item.signal.hops;
         const size_t length = strlen(item.text) + 1;
-        memcpy(data + textStart, item.text, length);
+        memcpy(data + SignalTextStart, item.text, length);
         char key[12];
         snprintf(key, sizeof(key), KeyFormat, static_cast<unsigned>(entry.slot));
-        if (prefs.putBytes(key, data, textStart + length) != textStart + length) return false;
+        if (prefs.putBytes(key, data, SignalTextStart + length) != SignalTextStart + length) return false;
         entry.dirty = false;
     }
     return true;

@@ -172,6 +172,10 @@ To join a private group, open **Settings → LoRa → Private channel**, or pres
 
 In the LoRa composer, tap **Channel** or press **Mic** to switch between the public channel and the configured private channel. The destination appears above the message. Private group texts and reactions use the secondary key. Received private texts stay in the local inbox and are omitted from lock previews and microSD exports. Use **Remove** in Private channel settings to remove its key.
 
+Open **Settings → LoRa → Channel mute**, or press **M** in LoRa settings, to save separate mute preferences for the public and private channel slots. Muted channel texts stay unread in the inbox and skip sound, vibration, and the lock-screen preview. Direct messages keep their alerts.
+
+Tap **T Info** or press **T** in Inbox or Sent for message details. RSSI and SNR describe the last RF link, and **Hops** counts relays already traversed. Older inbox records can lack SNR and hops. Sent texts show whether transmission completed, a relay was heard, a direct ACK arrived, or the send failed. A relay confirms rebroadcast by another radio. If signal measurements appear on a sent text, they describe the relay echo or the response heard by the T-Deck. [Meshtastic mesh routing](https://meshtastic.org/docs/overview/mesh-algo/)
+
 Open **Settings → LoRa** to set the long and short device names, switch the radio or transmission on/off, and adjust the outgoing hop limit, minimum send gap, name announcement interval, transmit power, receiver gain, and lock preview. Leave with **Save/Back**, **Del**, or **H** to apply and save.
 
 The built-in antenna is selected by default. Choose **Antenna → Ext.** when an external 868 MHz antenna is attached. **Ignore MQTT** hides public packets marked as having passed through an MQTT gateway. **Radio details** shows the region, slot, frequency, bandwidth, spreading factor, coding rate, sync word, preamble, and antenna.
@@ -277,5 +281,5 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
    - Snake. Build our own grid-based game for the thumb keyboard, with a paced mode and redraws limited to the changed cells where possible.
    - Falling blocks (Tetris-inspired). Build our own puzzle game with an original set of pieces and scoring. Try a turn-based mode where each move or rotation also advances the fall by one row.
 7. LoRa and cellular. Public Meshtastic messages are available on the SX1262. Test A7682E registration, SMS, calls, and data with a SIM.
-   - Verify emoji reactions and the private secondary AES-CTR channel with a second Meshtastic node. Explore peer compatibility with AEAD, channel muting, and richer link diagnostics.
+   - Verify emoji reactions, the private secondary AES-CTR channel, relay echoes, and direct acknowledgements with a second Meshtastic node. Explore peer compatibility with AEAD and more link diagnostics.
    - Phone. Use the local contacts to show the caller's name. Add calling by contact or number and verify answer, decline, and hang-up.
