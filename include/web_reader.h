@@ -22,6 +22,7 @@ public:
     bool handleKeyboard(Keypad::Key key, bool shifted);
     bool handleTap(int x, int y);
     bool editing() const { return view_ == View::Search || view_ == View::Address || editingCapsule(); }
+    bool awaitingCapsuleTrust() const { return view_ == View::TrustCapsule; }
     void draw(Adafruit_GFX& display) const;
     void printStatus() const;
     bool takeRedraw();
@@ -29,10 +30,11 @@ public:
 private:
     enum class View {
         Bookmarks, Search, Results, Article, Links, Address, Page, GeminiHome, CapsuleHost, CapsulePin,
-        OfflineList, OfflinePage, OfflineDelete, WebLinks, ApproveDomain, Domains, ForgetDomain
+        OfflineList, OfflinePage, OfflineDelete, WebLinks, ApproveDomain, Domains, ForgetDomain,
+        TrustCapsule, ChangedCertificate, ForgetCapsule
     };
     enum class Keyboard { Letters, Symbols, Extra };
-    enum class RequestKind { Article, Search, Page, Gemini };
+    enum class RequestKind { Article, Search, Page, Gemini, ProbeCapsule };
     struct Request {
         std::atomic<bool> cancelled{false};
         std::atomic<bool> done{false};
@@ -44,6 +46,7 @@ private:
         char title[Wiki::TitleBytes];
         RequestKind kind = RequestKind::Article;
         const char* error = nullptr;
+        bool certificateChanged = false;
     };
     struct HistoryEntry {
         Wiki::Article article;
@@ -70,6 +73,9 @@ private:
     void startAddress();
     void startCapsule();
     void capsuleKey(char key);
+    void acceptCapsule();
+    void forgetCapsule();
+    void drawCapsulePrompt(Adafruit_GFX& display) const;
     bool editingCapsule() const { return view_ == View::CapsuleHost || view_ == View::CapsulePin; }
     const char* appName() const { return mode_ == Mode::Gemini ? "Gemini" : "Web"; }
     void insertCapsuleAddress();
@@ -119,8 +125,9 @@ private:
     char query_[Wiki::QueryBytes]{};
     WebAddressInput address_;
     WebAddressInput capsuleInput_;
-    Gemini::Capsule capsule_;
+    Gemini::TrustStore trustedCapsules_;
     Gemini::Capsule draftCapsule_;
+    bool trustStoreReady_ = false;
     bool running_ = false;
     bool redraw_ = false;
     const char* notice_ = "";

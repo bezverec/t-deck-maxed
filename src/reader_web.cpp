@@ -4,6 +4,7 @@
 #include <cstring>
 #include <memory>
 
+#include "gemini_reader.h"
 #include "reader_http.h"
 #include "reader_pages.h"
 #include "wiki_article.h"
@@ -384,18 +385,21 @@ bool normalizeWebHost(const char* first, const char* last, char (&host)[HostByte
            strcmp(host + (label - first), "localhost") != 0;
 }
 
-const char* parseUrl(const char* input, const char* scheme, const char* capsule, Address& address)
+const char* parseUrl(const char* input, const char* scheme, bool gemini, Address& address)
 {
     address.host[0] = '\0';
     if (strlen(input) >= UrlBytes) return "Address is too long.";
     const char* host = input + strlen(scheme);
     const char* path = host + strcspn(host, "/?#");
     char name[HostBytes];
-    if (capsule) {
-        if (strlen(capsule) != static_cast<size_t>(path - host) || !startsWith(host, capsule)) {
-            return "Domain is not approved.";
-        }
-        snprintf(name, sizeof(name), "%s", capsule);
+    if (gemini) {
+        char capsule[Gemini::HostBytes];
+        const size_t length = path - host;
+        if (length >= sizeof(capsule)) return "Enter a valid Gemini hostname.";
+        memcpy(capsule, host, length);
+        capsule[length] = '\0';
+        if (!Gemini::normalizeHost(capsule, capsule)) return "Enter a valid Gemini hostname.";
+        strcpy(name, capsule);
     } else if (!normalizeWebHost(host, path, name)) {
         return "Enter a valid HTTPS hostname.";
     }
@@ -468,16 +472,15 @@ const char* parseAddress(const char* input, Address& address)
 const char* parseHttpsAddress(const char* input, Address& address)
 {
     if (!startsWith(input, HttpsScheme)) return "Enter an HTTPS address.";
-    if (const auto error = parseUrl(input, HttpsScheme, nullptr, address)) return error;
+    if (const auto error = parseUrl(input, HttpsScheme, false, address)) return error;
     removeDotSegments(address);
     return nullptr;
 }
 
-const char* parseGeminiAddress(const char* input, const char* capsule, Address& address)
+const char* parseGeminiAddress(const char* input, Address& address)
 {
     if (!startsWith(input, GeminiScheme)) return "Enter a Gemini address.";
-    if (!capsule || !*capsule) return "Set a capsule and pin in Web.";
-    return parseUrl(input, GeminiScheme, capsule, address);
+    return parseUrl(input, GeminiScheme, true, address);
 }
 
 bool resolveLink(const Address& base, const char* href, Address& target)

@@ -19,12 +19,18 @@
 
 namespace {
 constexpr char Storage[] = "tdeck-gemini";
-constexpr char CapsuleKey[] = "capsule-v1";
 constexpr uint16_t Port = 1965;
 constexpr uint32_t Timeout = 8000;
 constexpr int32_t ConnectTimeout = 3500;
 constexpr size_t MaxHeader = 1024;
 constexpr size_t MaxBody = 8192;
+
+void capsuleKey(unsigned slot, char (&key)[16])
+{
+    // Keep the original manually configured capsule in slot zero across upgrades.
+    if (slot == 0) strcpy(key, "capsule-v1");
+    else snprintf(key, sizeof(key), "capsule-%u", slot);
+}
 
 char lower(char ch) { return ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch; }
 bool digit(char ch) { return ch >= '0' && ch <= '9'; }
@@ -82,7 +88,7 @@ struct Tls {
                                         MBEDTLS_SSL_PRESET_DEFAULT) != 0) return false;
         mbedtls_ssl_conf_rng(&config, mbedtls_ctr_drbg_random, &random);
         mbedtls_ssl_conf_min_version(&config, MBEDTLS_SSL_MAJOR_VERSION_3, MBEDTLS_SSL_MINOR_VERSION_3);
-        // The configured leaf pin is mandatory. The CA store may reject a self-signed capsule.
+        // Fetch checks the exact leaf pin before sending a URL. Gemini capsules may be self-signed.
         mbedtls_ssl_conf_authmode(&config, MBEDTLS_SSL_VERIFY_OPTIONAL);
         if (mbedtls_ssl_setup(&context, &config) != 0) return false;
         in_addr ipv4{};
@@ -111,6 +117,38 @@ struct Transfer {
     {
         if (cancelled.load()) return "Request cancelled.";
         return result == MBEDTLS_ERR_SSL_TIMEOUT || millis() - started >= Timeout ? "Request timed out." : fallback;
+    }
+};
+
+struct Connection {
+    Transfer transfer;
+    WiFiClient tcp;
+    int socket = -1;
+    std::unique_ptr<Tls> tls;
+
+    explicit Connection(const std::atomic<bool>& cancelled) : transfer{cancelled, millis()} {}
+
+    const char* handshake(const char* host, uint8_t (&pin)[Gemini::PinBytes])
+    {
+        if (transfer.cancelled.load() || !tcp.connect(host, Port, ConnectTimeout)) {
+            return transfer.error(0, "Could not connect to capsule.");
+        }
+        socket = tcp.fd();
+        tls.reset(new (std::nothrow) Tls);
+        if (!tls || !tls->setup(socket, host)) return "Could not start Gemini TLS.";
+        const int connected = transfer.run([&] { return mbedtls_ssl_handshake(&tls->context); });
+        if (connected != 0) return transfer.error(connected, "Gemini TLS handshake failed.");
+
+        const auto* certificate = mbedtls_ssl_get_peer_cert(&tls->context);
+        if (!certificate || mbedtls_sha256_ret(certificate->raw.p, certificate->raw.len, pin, 0) != 0) {
+            return "Could not read capsule certificate.";
+        }
+        return nullptr;
+    }
+
+    bool datesValid() const
+    {
+        return !ReaderTls::dateFlags(*mbedtls_ssl_get_peer_cert(&tls->context), time(nullptr));
     }
 };
 
@@ -262,51 +300,98 @@ bool parsePin(const char* input, uint8_t (&pin)[PinBytes])
     return true;
 }
 
-void load(Capsule& capsule)
+bool TrustStore::load()
 {
     Preferences prefs;
-    Capsule saved{};
-    if (prefs.begin(Storage, true) && prefs.getBytesLength(CapsuleKey) == sizeof(saved) &&
-        prefs.getBytes(CapsuleKey, &saved, sizeof(saved)) == sizeof(saved) && normalizeHost(saved.host, saved.host)) {
-        capsule = saved;
-    } else {
+    if (!prefs.begin(Storage, false)) return false;
+    for (unsigned i = 0; i < Capacity; ++i) {
+        char key[16];
+        capsuleKey(i, key);
+        auto& capsule = capsules_[i];
         capsule = {};
+        if (prefs.isKey(key) && (prefs.getBytesLength(key) != sizeof(capsule) ||
+            prefs.getBytes(key, &capsule, sizeof(capsule)) != sizeof(capsule) ||
+            !normalizeHost(capsule.host, capsule.host))) return false;
     }
+    return true;
 }
 
-bool save(const Capsule& capsule)
+const Capsule* TrustStore::find(const char* host) const
 {
-    Preferences prefs;
-    return prefs.begin(Storage, false) && prefs.putBytes(CapsuleKey, &capsule, sizeof(capsule)) == sizeof(capsule);
+    for (const auto& capsule : capsules_) {
+        if (*capsule.host && strcmp(host, capsule.host) == 0) return &capsule;
+    }
+    return nullptr;
 }
 
-bool clear()
+const Capsule* TrustStore::first() const
 {
+    for (const auto& capsule : capsules_) {
+        if (*capsule.host) return &capsule;
+    }
+    return nullptr;
+}
+
+bool TrustStore::full() const
+{
+    for (const auto& capsule : capsules_) {
+        if (!*capsule.host) return false;
+    }
+    return true;
+}
+
+bool TrustStore::save(const Capsule& capsule)
+{
+    char host[HostBytes];
+    if (!normalizeHost(capsule.host, host) || strcmp(host, capsule.host) != 0) return false;
+    const auto* existing = find(host);
+    unsigned slot = existing ? existing - capsules_ : 0;
+    while (slot < Capacity && !existing && *capsules_[slot].host) ++slot;
+    if (slot == Capacity) return false;
+    char key[16];
+    capsuleKey(slot, key);
     Preferences prefs;
-    return prefs.begin(Storage, false) && (!prefs.isKey(CapsuleKey) || prefs.remove(CapsuleKey));
+    if (!prefs.begin(Storage, false) || prefs.putBytes(key, &capsule, sizeof(capsule)) != sizeof(capsule)) return false;
+    capsules_[slot] = capsule;
+    return true;
+}
+
+bool TrustStore::remove(const char* host)
+{
+    const auto* existing = find(host);
+    if (!existing) return false;
+    const unsigned slot = existing - capsules_;
+    char key[16];
+    capsuleKey(slot, key);
+    Preferences prefs;
+    if (!prefs.begin(Storage, false) || !prefs.remove(key)) return false;
+    capsules_[slot] = {};
+    return true;
+}
+
+const char* probe(const char* host, const std::atomic<bool>& cancelled, Capsule& candidate)
+{
+    candidate = {};
+    if (!normalizeHost(host, candidate.host)) return "Invalid capsule hostname.";
+    Connection connection(cancelled);
+    if (const auto error = connection.handshake(candidate.host, candidate.pin)) return error;
+    if (!connection.datesValid()) return "Certificate dates invalid.";
+    return nullptr;
 }
 
 const char* fetch(const ReaderWeb::Address& address, const Capsule& capsule, const std::atomic<bool>& cancelled,
-                  ReaderWeb::Page& page)
+                  ReaderWeb::Page& page, bool& certificateChanged)
 {
+    certificateChanged = false;
     if (!*address.host || !*capsule.host || strcmp(address.host, capsule.host) != 0) return "Domain is not approved.";
-    const Transfer transfer{cancelled, millis()};
-    WiFiClient tcp;
-    if (cancelled.load() || !tcp.connect(capsule.host, Port, ConnectTimeout)) {
-        return transfer.error(0, "Could not connect to capsule.");
-    }
-
-    int socket = tcp.fd();
-    std::unique_ptr<Tls> tls(new (std::nothrow) Tls);
-    if (!tls || !tls->setup(socket, capsule.host)) return "Could not start Gemini TLS.";
-    const int connected = transfer.run([&] { return mbedtls_ssl_handshake(&tls->context); });
-    if (connected != 0) return transfer.error(connected, "Gemini TLS handshake failed.");
-
-    const auto* certificate = mbedtls_ssl_get_peer_cert(&tls->context);
+    Connection connection(cancelled);
     uint8_t actual[PinBytes];
-    if (!certificate || mbedtls_sha256_ret(certificate->raw.p, certificate->raw.len, actual, 0) != 0 ||
-        memcmp(actual, capsule.pin, sizeof(actual)) != 0) return "Certificate fingerprint mismatch.";
-    if (ReaderTls::dateFlags(*certificate, time(nullptr))) return "Certificate dates invalid.";
+    if (const auto error = connection.handshake(capsule.host, actual)) return error;
+    certificateChanged = memcmp(actual, capsule.pin, sizeof(actual)) != 0;
+    if (certificateChanged) return "Certificate fingerprint mismatch.";
+    if (!connection.datesValid()) return "Certificate dates invalid.";
+    const auto& transfer = connection.transfer;
+    const auto& tls = connection.tls;
 
     char request[ReaderWeb::UrlBytes + 3];
     const int written = snprintf(request, sizeof(request), "%s\r\n", address.url);

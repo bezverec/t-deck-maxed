@@ -31,7 +31,7 @@ struct Page {
 const char* parseAddress(const char* input, Address& address);
 const char* parseHttpsAddress(const char* input, Address& address);
 bool builtInHost(const char* host);
-const char* parseGeminiAddress(const char* input, const char* capsule, Address& address);
+const char* parseGeminiAddress(const char* input, Address& address);
 bool resolveLink(const Address& base, const char* href, Address& target);
 const char* fetch(const Address& address, const std::atomic<bool>& cancelled, Page& page);
 }

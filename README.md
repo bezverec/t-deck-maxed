@@ -138,9 +138,11 @@ For a direct English Wikipedia article URL such as `https://en.wikipedia.org/wik
 
 ## Gemini experiment
 
-Open **Gemini** from its Home tile or press **X**. Choose **Setup** or press **G** and enter one capsule hostname and the SHA-256 fingerprint of its TLS certificate from a source you trust. The fingerprint accepts 64 hexadecimal digits, with or without colons. Tap **Clear pin** or press **Mic** on the hostname screen to remove the saved capsule. Choose **URL** or press **U** to start with `gemini://`. Tap **Capsule address** to fill in the configured capsule's root. The physical keyboard uses the same controls as Web. A configured IPv4 address can be used for a local test fixture.
+Open **Gemini** from its Home tile or press **X**, then choose **URL** or press **U** and enter the capsule address. The editor starts with `gemini://`. On the first visit, check the hostname and tap **Trust** or press **T**. The device saves the capsule's SHA-256 certificate fingerprint and opens the page. Trust on first use (TOFU) relies on the certificate seen on that first connection. Tap **Capsule address** for a shortcut to the first saved capsule. The physical keyboard uses the same controls as Web. IPv4 addresses can be used for local capsules.
 
-The client uses TLS 1.2 over TCP port 1965. It checks the pinned leaf certificate and its dates before sending the URL. A changed certificate requires a fresh verified fingerprint. The reader accepts UTF‑8 Gemtext and UTF‑8 or ASCII plain text up to 8 KiB. It displays headings and link labels, blocks redirects, and stops at input requests or requests for a client certificate. HTTPS pages use the HTTPS allowlist and certificate bundle. [Gemini specification](https://geminiprotocol.net/docs/protocol-specification.gmi) · [Gemtext overview](https://geminiprotocol.net/docs/gemtext.gmi)
+The client uses TLS 1.2 over TCP port 1965. It checks the saved leaf fingerprint and certificate dates before sending the URL. If the certificate changes, the reader blocks the page and keeps the saved fingerprint. After verifying the new fingerprint independently, open **Advanced** or press **G**, enter the hostname and enter the verified SHA-256 fingerprint. The editor accepts 64 hexadecimal digits, with or without colons. To remove an entry, enter its hostname in **Advanced**, choose **Forget pin** or press **Mic**, then confirm. The device stores up to 12 capsule pins and retains the manually configured pin from previous versions.
+
+The reader accepts UTF‑8 Gemtext and UTF‑8 or ASCII plain text up to 8 KiB. It displays headings and link labels, blocks redirects, and stops at input requests or requests for a client certificate. HTTPS pages use the HTTPS allowlist and certificate bundle. [Gemini specification](https://geminiprotocol.net/docs/protocol-specification.gmi) · [Gemtext overview](https://geminiprotocol.net/docs/gemtext.gmi)
 
 ### Offline reading
 
@@ -274,7 +276,7 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 5. Internet radio. Audio streams four built-in Czech Radio stations over Wi-Fi using the shared volume and output controls.
 6. Games and experiments.
    - Web reader. The prototype opens articles and plain text or simple HTML, follows links, keeps a short back history, and supports custom HTTPS domains. Explore extracting the main article from more layouts, handling controlled redirects, and reading longer documents.
-   - Gemini. The read-only prototype displays Gemtext and plain text from one capsule with a saved certificate pin. Explore opening selected links on that capsule and improving certificate rollover.
+   - Gemini. The reader displays Gemtext and plain text from capsules with saved certificate pins, with first-visit trust and a warning when a certificate changes. Explore opening selected Gemini links.
    - Offline reading. Web and Gemini can save, open, and delete copies on microSD. Explore streaming larger documents to the card and paging from disk within explicit download and storage limits.
    - E-books. Files opens DRM-free EPUB text offline using the same pagination as Web. Verify reading and page turns with a physical microSD card.
    - Doom. Portrait display testing is on hold after the initial e-paper experiment.
