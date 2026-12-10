@@ -28,6 +28,7 @@
 #include "contacts_menu.h"
 #include "device_clock.h"
 #include "device_settings.h"
+#include "export_menu.h"
 #include "files_menu.h"
 #include "gps_status.h"
 #include "home_layout.h"
@@ -84,10 +85,11 @@ SimPinMenu simPinMenu;
 PhoneHistory phoneHistory;
 PhoneMenu phoneMenu(phoneHistory);
 SmsMenu smsMenu;
+ExportMenu exportMenu(phoneHistory, smsMenu);
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
                     Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
                     ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, Sms, PowerOff, Clock, Locked, Notifications,
-                    Messages, Weather, Notepad, Calendar, Reminders };
+                    Messages, Weather, Notepad, Calendar, Reminders, Export };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 enum class PowerOffChoice { Cancel, Confirm, Shutdown };
 Screen screen = Screen::Home;
@@ -115,7 +117,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.41.00";
+constexpr char FirmwareVersion[] = "v00.42.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -882,6 +884,7 @@ const char* screenName(Screen page)
     case Screen::Notifications: return "Notifications";
     case Screen::Recorder: return "Recorder";
     case Screen::Files: return "Files";
+    case Screen::Export: return "Export to SD";
     case Screen::Radio: return "Internet Radio";
     case Screen::Calculator: return "Calculator";
     case Screen::Messages: return "Messages";
@@ -1651,6 +1654,7 @@ void renderIfNeeded()
             case Screen::Radio: audio.draw(display); break;
             case Screen::Notifications: notifications.draw(display); break;
             case Screen::Files: files.draw(display); break;
+            case Screen::Export: exportMenu.draw(display); break;
             case Screen::Calculator: calculator.draw(display); break;
             case Screen::Mesh:
             case Screen::MeshSettings: meshMenu.draw(display); break;
@@ -2070,6 +2074,8 @@ void showScreen(Screen next, InputSource source)
                    next == Screen::Recorder ? AudioMenu::View::Recorder : AudioMenu::View::Settings);
     } else if (next == Screen::Files) {
         files.open();
+    } else if (next == Screen::Export) {
+        exportMenu.open();
     } else if (next == Screen::Web) {
         webReader.open();
     } else if (next == Screen::NetworkDiagnostics) {
@@ -2681,6 +2687,12 @@ void handleAlertAction(CalendarApp::AlertAction action, InputSource source)
     if (action == CalendarApp::AlertAction::DismissCountdown) clockTools.dismissCountdown();
 }
 
+void handleFilesAction(FilesMenu::Action action, InputSource source)
+{
+    if (action == FilesMenu::Action::Close) showScreen(Screen::Home, source);
+    if (action == FilesMenu::Action::Export) showScreen(Screen::Export, source);
+}
+
 Screen settingsSubpage()
 {
     if (settings.manualClockSelected()) {
@@ -2858,9 +2870,11 @@ void handleKey(Keypad::Key key, InputSource source)
         return;
     }
     if (screen == Screen::Files) {
-        if (files.handleKey(ch)) {
-            showScreen(Screen::Home, source);
-        }
+        handleFilesAction(files.handleKey(ch), source);
+        return;
+    }
+    if (screen == Screen::Export) {
+        if (exportMenu.handleKey(ch)) showScreen(Screen::Files, source);
         return;
     }
     if (isMeshScreen(screen)) {
@@ -3132,9 +3146,10 @@ void handleTouch()
         }
         break;
     case Screen::Files:
-        if (files.handleTap(touch.x, touch.y)) {
-            showScreen(Screen::Home, InputSource::Touch);
-        }
+        handleFilesAction(files.handleTap(touch.x, touch.y), InputSource::Touch);
+        break;
+    case Screen::Export:
+        if (exportMenu.handleTap(touch.x, touch.y)) showScreen(Screen::Files, InputSource::Touch);
         break;
     case Screen::Calculator: readoutRedraw |= calculator.handleTap(touch.x, touch.y); break;
     case Screen::Mesh:
@@ -3309,11 +3324,16 @@ void pollInputs()
                 files.printStatus();
             } else if (ch == 'x') {
                 audio.printStatus();
+            } else if (ch == 'u') {
+                handleKey({'x', 0, 0}, InputSource::Usb);
             } else if (ch == 'y') {
                 CardRecordings::printStatus();
             } else if (ch > 0) {
                 handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
             }
+        } else if (screen == Screen::Export) {
+            if (ch == '?') exportMenu.printStatus();
+            else if (ch > 0) handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
         } else if (screen == Screen::Settings && (ch == 'q' || ch == 'p' || ch == '?')) {
             if (ch == '?') {
                 settings.printPage();
@@ -3512,6 +3532,7 @@ void loop()
     if (files.takeRedraw() && screen == Screen::Files) {
         redraw = true;
     }
+    if (exportMenu.takeRedraw() && screen == Screen::Export) redraw = true;
     if (homeLayout.takeRedraw() && screen == Screen::TileOrder) {
         redraw = true;
     }

@@ -203,21 +203,29 @@ bool Inbox::markRead(unsigned index)
     return true;
 }
 
-std::string Inbox::text(const Entry& entry) const
+void Inbox::visitText(const Entry& entry, const std::function<void(const char*)>& write) const
 {
     const auto& first = part(entry.records.front()).message;
-    if (first.totalParts <= 1) return first.text;
+    if (first.totalParts <= 1) {
+        write(first.text);
+        return;
+    }
     constexpr char Gap[] = "\n[Missing SMS parts]\n";
-    std::string result;
     unsigned expected = 1;
     for (const auto record : entry.records) {
         const auto& segment = part(record).message;
         if (segment.part < expected) continue;  // A second stored copy of this part.
-        if (segment.part > expected) result += Gap;
-        result += segment.text;
+        if (segment.part > expected) write(Gap);
+        write(segment.text);
         expected = segment.part + 1U;
     }
-    if (expected <= first.totalParts) result += Gap;
+    if (expected <= first.totalParts) write(Gap);
+}
+
+std::string Inbox::text(const Entry& entry) const
+{
+    std::string result;
+    visitText(entry, [&result](const char* chunk) { result += chunk; });
     return result;
 }
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -36,6 +37,7 @@ public:
     bool limited() const { return limited_; }
     const Entry& at(unsigned index) const { return entries_[index]; }
     const StoredPart& part(unsigned record) const { return parts_[record]; }
+    void visitText(const Entry& entry, const std::function<void(const char*)>& write) const;
     std::string text(const Entry& entry) const;
     uint32_t signature() const;
 

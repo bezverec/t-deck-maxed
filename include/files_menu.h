@@ -8,12 +8,13 @@ class AudioMenu;
 
 class FilesMenu {
 public:
+    enum class Action { Stay, Close, Export };
     explicit FilesMenu(AudioMenu& audio) : audio_(audio) {}
 
     void open();
     void close();
-    bool handleKey(char key);
-    bool handleTap(int x, int y);
+    Action handleKey(char key);
+    Action handleTap(int x, int y);
     void draw(Adafruit_GFX& display) const;
     void printStatus() const;
     bool takeRedraw();

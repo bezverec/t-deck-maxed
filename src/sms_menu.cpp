@@ -68,6 +68,7 @@ void SmsMenu::setRecipient(const char* number)
 
 void SmsMenu::startInbox()
 {
+    inboxComplete_ = false;
     inbox_.reset();
 }
 
@@ -78,6 +79,7 @@ void SmsMenu::addMessage(const Sms::Message& message, Sms::Store store, uint16_t
 
 bool SmsMenu::finishInbox(bool complete)
 {
+    inboxComplete_ = complete;
     const bool newMessage = inbox_.finish(complete);
     const uint32_t signature = inbox_.signature();
     redraw_ |= signature != inboxSignature_;

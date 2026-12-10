@@ -94,6 +94,19 @@ Files plays 16-bit PCM WAV files with one or two channels and sample rates from 
 
 Select an **EPUB** file in Files to read it offline. Use **Prev/Next** or **Q/P** to turn pages and continue across chapter boundaries. **Enter** also moves forward. **Back** or **Del** returns to the selected file. The reader opens reflowable EPUBs with XHTML chapters, displays text in the built-in font, and reads one chapter at a time. The prototype supports ZIP files up to 32 MiB and uncompressed chapters up to 256 KiB. Books with encryption metadata, including obfuscated fonts, and fixed-layout books can be rejected. USB serial `?` reports chapter and page while a book is open.
 
+### Export to microSD
+
+Open **Files → Export** or press **X** in Files. Select a dataset with **W/S** or tap its row, then press **Enter** or tap **Export**. The device writes a numbered file under `/exports` on the card and shows the filename and record count. Each run creates a new file.
+
+| Dataset | File | Contents |
+| --- | --- | --- |
+| Contacts | `contacts-00001.vcf` | Local names and numbers in vCard 4.0. |
+| Call history | `calls-00001.json` | Recent calls with result, time, and duration. |
+| SMS inbox | `sms-00001.json` | Received texts loaded from the modem and SIM, with multipart text joined and the storage source included. |
+| LoRa inbox | `lora-00001.json` | Received texts with sender, radio preset, signal strength, and message flags. |
+
+Open and refresh **SMS** before exporting it to include recent deliveries. The export uses the newest entries retained by the app and sets `limited` if the inbox reached its limit. Missing parts of a long SMS remain marked within its text. The message exports cover received texts. The files are unencrypted, and the original records and unread flags stay on the device. [vCard format](https://www.rfc-editor.org/rfc/rfc6350.html) · [JSON format](https://www.rfc-editor.org/rfc/rfc8259.html)
+
 ## Web reader experiment
 
 Open **Web** from Home or press **E** after Wi-Fi connects and the clock synchronizes. If NTP is blocked, set the date and time in Settings first. Tap an article, or use **W/S** and **Enter**. Read with **Prev/Next** or **Q/P**. Open **Links** with a tap, **L**, or **Enter**, then choose a related article. **Back** or **Del** returns to the previous view or restores the previous article at its original page. Back also cancels a download. The reader keeps up to three previous articles in memory.
@@ -212,7 +225,7 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 
 1. Audio through the ES8311. The Audio app provides a speaker test, volume, and short recordings in RAM.
 2. microSD. Recorder saves and opens WAV clips on the card. Files browses folders and streams PCM WAV from the list. Verify pagination, navigation, and playback with a physical card.
-   - Consider an opt-in microSD storage or export option for notes, calendar events, contacts, call history, and messages. Handle a missing card and verify migration in both directions. For SMS, account for messages already stored on the modem or SIM.
+   - Files can export contacts, call history, and the received SMS and LoRa inboxes. Consider an opt-in microSD storage option, import, and export for notes and calendar events.
 3. Power and field testing. Measure battery use while locked and verify GPS and GPS time sync outdoors.
    - Plan the locked power policy alongside incoming LoRa messages and cellular calls. In normal mode, keep the LoRa receiver listening and the cellular modem registered when those services are enabled. Verify on hardware that a LoRa receive interrupt and the modem's ring indication can wake the ESP32 and deliver an alert while the keypad stays locked. Keep the processor awake for an enabled service until that wake path passes testing.
    - Lock mode now offers **Normal** and **Power saver**. LoRa can stay online in **Normal**. Extend the mode status when cellular reception is added.

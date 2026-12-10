@@ -18,6 +18,7 @@ public:
     void startInbox();
     void addMessage(const Sms::Message& message, Sms::Store store, uint16_t index, bool modemUnread);
     bool finishInbox(bool complete);
+    const Sms::Inbox* exportInbox() const { return inboxComplete_ ? &inbox_ : nullptr; }
     unsigned unreadCount() const { return inbox_.unreadCount(); }
     void sending(bool active, const char* message, bool sent = false);
     void deleting();
@@ -50,6 +51,7 @@ private:
     bool symbols_ = false;
     bool redraw_ = false;
     bool sending_ = false;
+    bool inboxComplete_ = false;
     unsigned selected_ = 0;
     uint32_t inboxSignature_ = 0;
     Sms::Inbox inbox_;

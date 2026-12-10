@@ -15,6 +15,7 @@ constexpr Ui::Rect Back{12, 253, 48, 34};
 constexpr Ui::Rect Prev{68, 253, 48, 34};
 constexpr Ui::Rect Next{124, 253, 48, 34};
 constexpr Ui::Rect Rescan{180, 253, 48, 34};
+constexpr Ui::Rect Export{135, 291, 93, 26};
 
 Ui::Rect fileRow(unsigned index)
 {
@@ -187,7 +188,7 @@ bool FilesMenu::back()
     return false;
 }
 
-bool FilesMenu::handleKey(char key)
+FilesMenu::Action FilesMenu::handleKey(char key)
 {
     if (epub_.active()) {
         if (key == Keypad::Delete) {
@@ -196,10 +197,10 @@ bool FilesMenu::handleKey(char key)
             epub_.handleKey(key);
         }
         redraw_ = true;
-        return false;
+        return Action::Stay;
     }
     if (key == Keypad::Delete) {
-        return back();
+        return back() ? Action::Close : Action::Stay;
     }
     if (key == Keypad::Enter) {
         activate();
@@ -210,22 +211,24 @@ bool FilesMenu::handleKey(char key)
         case 'q': if (first_) loadPage(first_ - PageSize); break;
         case 'p': if (more_) loadPage(first_ + PageSize); break;
         case 'r': refresh(true); printStatus(); break;
+        case 'x': return Action::Export;
         }
     }
-    return false;
+    return Action::Stay;
 }
 
-bool FilesMenu::handleTap(int x, int y)
+FilesMenu::Action FilesMenu::handleTap(int x, int y)
 {
     if (epub_.active()) {
         if (epub_.handleTap(x, y)) epub_.close();
         redraw_ = true;
-        return false;
+        return Action::Stay;
     }
     if (Back.contains(x, y)) return handleKey(Keypad::Delete);
     if (Prev.contains(x, y)) return handleKey('q');
     if (Next.contains(x, y)) return handleKey('p');
     if (Rescan.contains(x, y)) return handleKey('r');
+    if (Export.contains(x, y)) return handleKey('x');
     for (unsigned i = 0; i < count_; ++i) {
         if (fileRow(i).contains(x, y) && (!audio_.playingWav() || i == selected_)) {
             selected_ = i;
@@ -233,7 +236,7 @@ bool FilesMenu::handleTap(int x, int y)
             break;
         }
     }
-    return false;
+    return Action::Stay;
 }
 
 void FilesMenu::draw(Adafruit_GFX& display) const
@@ -266,9 +269,10 @@ void FilesMenu::draw(Adafruit_GFX& display) const
         if (first_) Ui::button(display, Prev, "Prev");
         if (more_) Ui::button(display, Next, "Next");
         Ui::button(display, Rescan, "Rescan");
+        Ui::button(display, Export, "X Export");
     }
     display.setCursor(12, 300);
-    display.print("W/S Select  Enter Open  Del Back");
+    display.print("W/S Select");
 }
 
 void FilesMenu::printStatus() const
