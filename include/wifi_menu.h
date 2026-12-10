@@ -34,16 +34,32 @@ private:
         int8_t rssi;
         wifi_auth_mode_t auth;
     };
+    struct SavedProfile {
+        char ssid[33];
+        char password[65];
+    };
+    static constexpr unsigned MaxProfiles = 8;
+    struct SavedProfiles {
+        uint8_t count = 0;
+        SavedProfile entries[MaxProfiles]{};
+    };
 
     enum class Input { Lower, Upper, Symbols, Extra };
     static constexpr int RowsPerPage = 6;
 
     void finishScan(int16_t count);
-    void selectNetwork();
+    void selectNetwork(bool editPassword = false);
+    void loadProfiles();
+    bool storeProfiles(const SavedProfiles& profiles);
+    bool rememberProfile(const char* ssid, const char* password);
+    int savedIndex(const char* ssid) const;
+    bool matchesProfile(const Network& network, const SavedProfile& profile) const;
+    bool hasSavedSelection() const;
     void connect();
     bool startConnection(const char* ssid, const char* password, Connection connection,
                          int32_t channel = 0, const uint8_t* bssid = nullptr);
     bool startSavedConnection(Connection connection);
+    bool connectScannedProfile();
     void stopConnection(const char* notice);
     void resetReconnect();
     void scheduleReconnect();
@@ -69,7 +85,9 @@ private:
     uint32_t started_ = 0;
     int16_t scanResult_ = WIFI_SCAN_FAILED;
     Connection connection_ = Connection::Manual;
-    bool savedProfile_ = false;
+    SavedProfiles profiles_;
+    bool reconnectScan_ = false;
+    unsigned nextProfile_ = 0;
     bool autoReconnect_ = true;
     uint32_t retrySince_ = 0;
     uint32_t retryWait_ = 0;

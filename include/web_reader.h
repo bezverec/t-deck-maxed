@@ -1,9 +1,11 @@
 #pragma once
 
 #include <Adafruit_GFX.h>
+#include <memory>
 
 #include "gemini_reader.h"
 #include "keypad_layout.h"
+#include "reader_offline.h"
 #include "reader_pages.h"
 #include "reader_web.h"
 #include "web_address_input.h"
@@ -24,7 +26,11 @@ public:
     bool takeRedraw();
 
 private:
-    enum class View { Bookmarks, Search, Results, Article, Links, Address, Page, GeminiHome, CapsuleHost, CapsulePin };
+    enum class View {
+        Bookmarks, Search, Results, Article, Links, Address, Page, GeminiHome, CapsuleHost, CapsulePin,
+        OfflineList, OfflinePage, OfflineDelete
+    };
+    enum class Keyboard { Letters, Symbols, Extra };
     enum class RequestKind { Article, Search, Page, Gemini };
     struct Request {
         std::atomic<bool> cancelled{false};
@@ -54,7 +60,16 @@ private:
     bool editingCapsule() const { return view_ == View::CapsuleHost || view_ == View::CapsulePin; }
     const char* appName() const { return mode_ == Mode::Gemini ? "Gemini" : "Web"; }
     void insertCapsuleAddress();
+    void resetAddress();
+    const char* addressValue() const;
+    char editorCharacter(Keypad::Key key, bool shifted) const;
     void editorKey(char key);
+    ReaderOffline::Kind offlineKind() const;
+    void showOffline(bool remount = false);
+    void saveOffline();
+    void openOffline();
+    bool offlineKey(char key);
+    void drawOffline(Adafruit_GFX& display) const;
     void prepareArticle(unsigned page = 0);
     void showLinks();
     bool back();
@@ -72,6 +87,15 @@ private:
     HistoryEntry history_[HistorySize];
     unsigned historyCount_ = 0;
     Reader::Pages pages_;
+    struct OfflinePage {
+        ReaderOffline::Title title;
+        ReaderOffline::Text text;
+    };
+    std::unique_ptr<OfflinePage> offlinePage_;
+    ReaderOffline::List offlineList_;
+    unsigned offlineSelected_ = 0;
+    Keyboard keyboard_ = Keyboard::Letters;
+    bool uppercase_ = false;
     unsigned selected_ = 0;
     unsigned originSelection_ = 0;
     char query_[Wiki::QueryBytes]{};

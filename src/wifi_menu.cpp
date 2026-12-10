@@ -11,12 +11,14 @@
 namespace {
 constexpr int Left = 12;
 constexpr char ProfileNamespace[] = "tdeck-wifi";
-constexpr char ProfileKey[] = "profile-v1";
+constexpr char LegacyProfileKey[] = "profile-v1";
+constexpr char ProfilesKey[] = "profiles-v2";
 constexpr Ui::Rect Previous{12, 271, 46, 32};
 constexpr Ui::Rect Next{64, 271, 46, 32};
 constexpr Ui::Rect Scan{116, 271, 46, 32};
 constexpr Ui::Rect ForgetFromList{168, 271, 60, 32};
 constexpr Ui::Rect JoinSaved{136, 41, 92, 20};
+constexpr Ui::Rect EditSaved{68, 41, 64, 20};
 constexpr Ui::Rect Case{12, 206, 45, 28};
 constexpr Ui::Rect Symbols{61, 206, 45, 28};
 constexpr Ui::Rect Space{110, 206, 68, 28};
@@ -48,11 +50,6 @@ Keypad::Key passwordKey(int row, int column)
     return Keypad::decode((row + 1) * Board::KeypadColumns - column);
 }
 
-struct SavedProfile {
-    char ssid[33];
-    char password[65];
-};
-
 bool validPassword(const char* password, size_t length)
 {
     if (length == 64) {
@@ -61,27 +58,6 @@ bool validPassword(const char* password, size_t length)
         });
     }
     return length >= 8 && length < 64;
-}
-
-bool loadProfile(SavedProfile& profile)
-{
-    Preferences storage;
-    return storage.begin(ProfileNamespace) && storage.isKey(ProfileKey) &&
-           storage.getBytes(ProfileKey, &profile, sizeof(profile)) == sizeof(profile) &&
-           profile.ssid[0] != '\0' && profile.ssid[sizeof(profile.ssid) - 1] == '\0' &&
-           profile.password[sizeof(profile.password) - 1] == '\0' &&
-           (profile.password[0] == '\0' || validPassword(profile.password, strlen(profile.password)));
-}
-
-bool saveProfile(const char* ssid, const char* password)
-{
-    // Keep the SSID and password together so that each save commits a complete profile.
-    SavedProfile profile{};
-    strlcpy(profile.ssid, ssid, sizeof(profile.ssid));
-    strlcpy(profile.password, password, sizeof(profile.password));
-    Preferences storage;
-    return storage.begin(ProfileNamespace) &&
-           storage.putBytes(ProfileKey, &profile, sizeof(profile)) == sizeof(profile);
 }
 
 void line(Adafruit_GFX& display, int y, const String& text)
@@ -126,12 +102,86 @@ bool personalNetwork(wifi_auth_mode_t auth)
 }
 }
 
+void WifiMenu::loadProfiles()
+{
+    profiles_ = {};
+    Preferences storage;
+    if (!storage.begin(ProfileNamespace)) return;
+    const auto valid = [](const SavedProfile& profile) {
+        return profile.ssid[0] && profile.ssid[sizeof(profile.ssid) - 1] == '\0' &&
+               profile.password[sizeof(profile.password) - 1] == '\0' &&
+               (!profile.password[0] || validPassword(profile.password, strlen(profile.password)));
+    };
+    if (storage.isKey(ProfilesKey)) {
+        SavedProfiles saved{};
+        if (storage.getBytes(ProfilesKey, &saved, sizeof(saved)) != sizeof(saved) ||
+            saved.count > MaxProfiles) return;
+        for (unsigned i = 0; i < saved.count; ++i) {
+            if (valid(saved.entries[i]) && savedIndex(saved.entries[i].ssid) < 0) {
+                profiles_.entries[profiles_.count++] = saved.entries[i];
+            }
+        }
+    } else {
+        SavedProfile legacy{};
+        if (storage.isKey(LegacyProfileKey) &&
+            storage.getBytes(LegacyProfileKey, &legacy, sizeof(legacy)) == sizeof(legacy) && valid(legacy)) {
+            profiles_.entries[profiles_.count++] = legacy;
+            storage.end();
+            storeProfiles(profiles_);
+        }
+    }
+}
+
+bool WifiMenu::storeProfiles(const SavedProfiles& profiles)
+{
+    Preferences storage;
+    if (!storage.begin(ProfileNamespace) ||
+        storage.putBytes(ProfilesKey, &profiles, sizeof(profiles)) != sizeof(profiles)) return false;
+    profiles_ = profiles;
+    if (storage.isKey(LegacyProfileKey)) storage.remove(LegacyProfileKey);
+    return true;
+}
+
+int WifiMenu::savedIndex(const char* ssid) const
+{
+    for (unsigned i = 0; i < profiles_.count; ++i) {
+        if (strcmp(ssid, profiles_.entries[i].ssid) == 0) return i;
+    }
+    return -1;
+}
+
+bool WifiMenu::rememberProfile(const char* ssid, const char* password)
+{
+    const int index = savedIndex(ssid);
+    if (index == 0 && strcmp(password, profiles_.entries[0].password) == 0) return true;
+    SavedProfiles next = profiles_;
+    const unsigned last = index >= 0 ? static_cast<unsigned>(index) : std::min<unsigned>(next.count, MaxProfiles - 1);
+    std::move_backward(next.entries, next.entries + last, next.entries + last + 1);
+    next.entries[0] = {};
+    strlcpy(next.entries[0].ssid, ssid, sizeof(next.entries[0].ssid));
+    strlcpy(next.entries[0].password, password, sizeof(next.entries[0].password));
+    if (index < 0 && next.count < MaxProfiles) ++next.count;
+    return storeProfiles(next);
+}
+
+bool WifiMenu::matchesProfile(const Network& network, const SavedProfile& profile) const
+{
+    return strcmp(network.ssid, profile.ssid) == 0 &&
+           (profile.password[0] ? personalNetwork(network.auth) : network.auth == WIFI_AUTH_OPEN);
+}
+
+bool WifiMenu::hasSavedSelection() const
+{
+    return !networks_.empty() && savedIndex(networks_[selected_].ssid) >= 0;
+}
+
 void WifiMenu::begin()
 {
+    loadProfiles();
     resetReconnect();
     if (!startSavedConnection(Connection::Saved)) {
-        startScan(savedProfile_ ? "Saved Wi-Fi unavailable." : "");
-        scheduleReconnect();
+        startScan(profiles_.count ? "Looking for saved Wi-Fi." : "");
+        reconnectScan_ = autoReconnect_ && profiles_.count;
     }
 }
 
@@ -144,6 +194,7 @@ bool WifiMenu::setEnabled(bool enabled)
     } else {
         if (!WiFi.mode(WIFI_OFF)) return false;
         resetReconnect();
+        reconnectScan_ = false;
         WiFi.scanDelete();
         clearPassword();
         networks_.clear();
@@ -165,6 +216,8 @@ void WifiMenu::setAutoReconnect(bool enabled)
         scheduleReconnect();
     } else if (!enabled && page_ == Page::Connecting && connection_ == Connection::Retry) {
         stopConnection("Auto reconnect off.");
+    } else if (!enabled && page_ == Page::Scanning) {
+        reconnectScan_ = false;
     }
 }
 
@@ -192,10 +245,14 @@ void WifiMenu::resumeAfterSleep()
             connect();
         }
         break;
-    case Page::Scanning:
+    case Page::Scanning: {
+        const bool retry = reconnectScan_;
+        WiFi.scanDelete();
         openNetworks("");
         startScan();
+        reconnectScan_ = retry;
         break;
+    }
     case Page::Networks:
     case Page::Password:
     case Page::Off:
@@ -212,6 +269,7 @@ void WifiMenu::startScan(const char* notice)
         resetReconnect();
         WiFi.disconnect(true, true);
     }
+    reconnectScan_ = false;
     clearPassword();
     networks_.clear();
     selected_ = firstVisible_ = 0;
@@ -258,6 +316,10 @@ void WifiMenu::finishScan(int16_t count)
         Serial.printf("Wi-Fi scan: %d APs, %u networks\n", count,
                       static_cast<unsigned int>(networks_.size()));
     }
+    if (reconnectScan_) {
+        reconnectScan_ = false;
+        if (autoReconnect_ && !connectScannedProfile()) scheduleReconnect();
+    }
 }
 
 void WifiMenu::update()
@@ -279,7 +341,8 @@ void WifiMenu::update()
     }
     if (page_ == Page::Networks && retryWait_ && now - retrySince_ >= retryWait_) {
         retryWait_ = 0;
-        if (!startSavedConnection(Connection::Retry)) scheduleReconnect();
+        startScan("Looking for saved Wi-Fi.");
+        reconnectScan_ = true;
         return;
     }
     if (page_ != Page::Connecting && page_ != Page::Connected) {
@@ -291,10 +354,12 @@ void WifiMenu::update()
     const bool ready = status == WL_CONNECTED && address != IPAddress();
     if (page_ == Page::Connecting && ready) {
         if (connection_ == Connection::Manual) {
-            const bool saved = saveProfile(activeSsid_.c_str(), password_);
-            savedProfile_ |= saved;
+            const bool saved = rememberProfile(activeSsid_.c_str(), password_);
             notice_ = saved ? "Network saved." : "Could not save network.";
             Serial.println(saved ? "Wi-Fi profile saved." : "Wi-Fi profile save failed.");
+        } else {
+            const int index = savedIndex(activeSsid_.c_str());
+            if (index >= 0) rememberProfile(activeSsid_.c_str(), profiles_.entries[index].password);
         }
         clearPassword();
         resetReconnect();
@@ -303,12 +368,18 @@ void WifiMenu::update()
         redraw_ = true;
         printStatus();
     } else if (page_ == Page::Connecting && (now - started_ >= ConnectTimeoutMs ||
-               (connection_ == Connection::Retry && now - started_ >= 3000 && status == WL_NO_SSID_AVAIL))) {
+               (connection_ != Connection::Manual && now - started_ >= 3000 && status == WL_NO_SSID_AVAIL))) {
         Serial.println("Wi-Fi connection did not complete.");
         stopConnection(connection_ != Connection::Manual ? "Saved Wi-Fi unavailable." :
                        passwordLength_ ? "Check password and signal." : "Connection timed out.");
-        if (connection_ == Connection::Saved) startScan("Saved Wi-Fi unavailable.");
-        if (connection_ != Connection::Manual) scheduleReconnect();
+        if (connection_ != Connection::Manual) {
+            if (networks_.empty() && connection_ == Connection::Saved) {
+                startScan("Saved Wi-Fi unavailable.");
+                reconnectScan_ = autoReconnect_ && profiles_.count;
+            } else {
+                scheduleReconnect();
+            }
+        }
     } else if (page_ == Page::Connected && !ready) {
         stopConnection("Connection lost.");
         scheduleReconnect();
@@ -338,12 +409,13 @@ void WifiMenu::resetReconnect()
 {
     retryWait_ = 0;
     nextRetryWait_ = FirstRetryMs;
+    nextProfile_ = 0;
     redraw_ = true;
 }
 
 void WifiMenu::scheduleReconnect()
 {
-    if (!autoReconnect_ || !savedProfile_ || page_ == Page::Off) return;
+    if (!autoReconnect_ || !profiles_.count || page_ == Page::Off) return;
     retrySince_ = millis();
     retryWait_ = nextRetryWait_;
     nextRetryWait_ = std::min(retryWait_ * 2, MaxRetryMs);
@@ -373,9 +445,19 @@ void WifiMenu::hidePassword()
     lastCharacterVisible_ = false;
 }
 
-void WifiMenu::selectNetwork()
+void WifiMenu::selectNetwork(bool editPassword)
 {
     const Network& network = networks_[selected_];
+    const int index = savedIndex(network.ssid);
+    if (!editPassword && index >= 0 && matchesProfile(network, profiles_.entries[index])) {
+        resetReconnect();
+        if (!startConnection(network.ssid, profiles_.entries[index].password, Connection::Saved,
+                             network.channel, network.bssid)) {
+            openNetworks("Saved Wi-Fi unavailable.");
+            scheduleReconnect();
+        }
+        return;
+    }
     if (network.auth == WIFI_AUTH_OPEN) {
         clearPassword();
         connect();
@@ -420,12 +502,37 @@ bool WifiMenu::startConnection(const char* ssid, const char* password, Connectio
 
 bool WifiMenu::startSavedConnection(Connection connection)
 {
-    SavedProfile profile{};
-    savedProfile_ = loadProfile(profile);
-    if (!savedProfile_) return false;
-    Serial.println(connection == Connection::Retry ? "Wi-Fi: retrying saved profile." : "Wi-Fi: trying saved profile.");
+    if (!profiles_.count) return false;
+    const auto& profile = profiles_.entries[0];
+    Serial.println("Wi-Fi: trying saved profile.");
     // Leave the channel and BSSID unspecified so the saved SSID can roam.
     return startConnection(profile.ssid, profile.password, connection);
+}
+
+bool WifiMenu::connectScannedProfile()
+{
+    bool visible = false;
+    for (unsigned i = 0; i < profiles_.count; ++i) {
+        const unsigned index = (nextProfile_ + i) % profiles_.count;
+        const auto& profile = profiles_.entries[index];
+        const auto network = std::find_if(networks_.begin(), networks_.end(), [&](const Network& item) {
+            return matchesProfile(item, profile);
+        });
+        if (network == networks_.end()) continue;
+        visible = true;
+        if (startConnection(profile.ssid, profile.password, Connection::Retry, network->channel, network->bssid)) {
+            nextProfile_ = (index + 1) % profiles_.count;
+            Serial.println("Wi-Fi: retrying a visible saved profile.");
+            return true;
+        }
+    }
+    if (!visible && profiles_.count) {
+        // A saved AP may stop advertising its name after it was first joined.
+        const auto& profile = profiles_.entries[nextProfile_];
+        nextProfile_ = (nextProfile_ + 1) % profiles_.count;
+        return startConnection(profile.ssid, profile.password, Connection::Retry);
+    }
+    return false;
 }
 
 void WifiMenu::stopConnection(const char* notice)
@@ -443,13 +550,19 @@ void WifiMenu::stopConnection(const char* notice)
 
 void WifiMenu::forgetProfile()
 {
-    Preferences storage;
-    const bool erased = storage.begin(ProfileNamespace) &&
-                        (!storage.isKey(ProfileKey) || storage.remove(ProfileKey));
-    notice_ = erased ? "Saved network cleared." : "Could not clear saved network.";
-    if (erased) {
-        savedProfile_ = false;
+    const char* ssid = page_ == Page::Connected ? activeSsid_.c_str() :
+                       networks_.empty() ? "" : networks_[selected_].ssid;
+    const int index = savedIndex(ssid);
+    if (index < 0) return;
+    SavedProfiles next = profiles_;
+    std::move(next.entries + index + 1, next.entries + next.count, next.entries + index);
+    next.entries[--next.count] = {};
+    if (storeProfiles(next)) {
+        notice_ = "Saved network cleared.";
         resetReconnect();
+        if (page_ == Page::Networks) scheduleReconnect();
+    } else {
+        notice_ = "Could not clear saved network.";
     }
     redraw_ = true;
 }
@@ -559,7 +672,7 @@ void WifiMenu::handleKey(Keypad::Key key, bool shifted)
         forgetProfile();
         return;
     }
-    if (key.normal == 'j' && savedProfile_) {
+    if (key.normal == 'j' && profiles_.count) {
         resetReconnect();
         if (!startSavedConnection(Connection::Saved)) {
             openNetworks("Saved Wi-Fi unavailable.");
@@ -568,6 +681,10 @@ void WifiMenu::handleKey(Keypad::Key key, bool shifted)
         return;
     }
     if (networks_.empty()) {
+        return;
+    }
+    if (key.normal == 'e' && hasSavedSelection() && personalNetwork(networks_[selected_].auth)) {
+        selectNetwork(true);
         return;
     }
 
@@ -618,8 +735,10 @@ void WifiMenu::handleTap(int x, int y)
         }
         if (Scan.contains(x, y)) {
             startScan();
-        } else if (savedProfile_ && JoinSaved.contains(x, y)) {
+        } else if (profiles_.count && JoinSaved.contains(x, y)) {
             handleKey({'j', 0, 0}, false);
+        } else if (EditSaved.contains(x, y)) {
+            handleKey({'e', 0, 0}, false);
         } else if (ForgetFromList.contains(x, y)) {
             forgetProfile();
         } else if (Previous.contains(x, y) || Next.contains(x, y)) {
@@ -689,15 +808,18 @@ void WifiMenu::draw(Adafruit_GFX& display) const
     case Page::Scanning:
         line(display, 54, "Scanning 2.4 GHz...");
         break;
-    case Page::Networks:
-        line(display, 46, String(networks_.size()) + " networks");
-        if (haveSelection) {
-            display.setCursor(savedProfile_ ? 94 : 168, 46);
+    case Page::Networks: {
+        const bool savedSelection = hasSavedSelection();
+        const bool edit = savedSelection && personalNetwork(networks_[selected_].auth);
+        line(display, 46, edit ? String(networks_.size()) + " APs" : String(networks_.size()) + " networks");
+        if (haveSelection && !edit) {
+            display.setCursor(profiles_.count ? 94 : 168, 46);
             display.print(String(selected_ + 1) + "/" + String(networks_.size()));
         } else if (retryWait_) {
             line(display, 76, "Waiting for saved Wi-Fi.");
         }
-        if (savedProfile_) Ui::button(display, JoinSaved, "J Join saved");
+        if (profiles_.count) Ui::button(display, JoinSaved, "J Join last");
+        if (edit) Ui::button(display, EditSaved, "E Edit PW");
         for (int i = firstVisible_; i < static_cast<int>(networks_.size()) &&
                                   i < firstVisible_ + RowsPerPage; ++i) {
             const Network& network = networks_[i];
@@ -712,6 +834,11 @@ void WifiMenu::draw(Adafruit_GFX& display) const
             display.print(displayName(network.ssid, 33));
             display.setCursor(Left + 5, row.y + 16);
             display.printf("%s   %d dBm", authLabel(network.auth), static_cast<int>(network.rssi));
+            const int index = savedIndex(network.ssid);
+            if (index >= 0 && matchesProfile(network, profiles_.entries[index])) {
+                display.setCursor(187, row.y + 16);
+                display.print("Saved");
+            }
             display.setTextColor(GxEPD_BLACK);
         }
         if (firstVisible_ > 0) {
@@ -721,9 +848,10 @@ void WifiMenu::draw(Adafruit_GFX& display) const
             Ui::button(display, Next, "P Next");
         }
         Ui::button(display, Scan, "Scan");
-        Ui::button(display, ForgetFromList, "Forget");
+        if (savedSelection) Ui::button(display, ForgetFromList, "Forget");
         line(display, 309, "W/S Move  Enter Select  H Home");
         break;
+    }
     case Page::Password: {
         const Network& network = networks_[selected_];
         line(display, 52, displayName(network.ssid, 36));

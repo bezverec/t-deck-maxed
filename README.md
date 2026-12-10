@@ -71,19 +71,19 @@ The device fetches current conditions and the forecast together from Open-Meteo 
 
 ## Wi-Fi
 
-1. Tap a 2.4 GHz network or select it with **W** and **S** and press **Enter**. Open networks connect directly. WPA, WPA2, and WPA3 Personal networks prompt for a password.
+1. Tap a 2.4 GHz network or select it with **W** and **S** and press **Enter**. Networks marked **Saved** reuse their credentials. Use **E Edit PW** on a selected network to replace a saved password. Open networks connect directly. New WPA, WPA2, and WPA3 Personal networks prompt for a password.
 2. Use the on-screen or physical keyboard. **Case** or **Alt** changes the letter case, and **Sym** shows numbers and symbols. In symbol mode, **More** or **Alt** switches symbol sets. Tap **<** or press **Del** to erase a character. Tap **Back** or press **Shift + Del** to return to the network list. The most recently typed character is briefly visible. Tap **Show** or **Hide** to control visibility for the whole field during entry.
-3. Tap **Join** or press **Enter** to hide the password and connect. Once DHCP assigns an IPv4 address, the display shows it and the firmware stores the network name and password in the ESP32's internal NVS. Each successful manual connection replaces the previous saved profile. The reveal control is available only in the password entry screen.
+3. Tap **Join** or press **Enter** to hide the password and connect. Once DHCP assigns an IPv4 address, the display shows it and the firmware stores the credentials in the ESP32's internal NVS. It keeps up to eight network profiles by SSID and replaces the least recently used profile when the list is full.
 
-On startup, the device tries the saved network first. If it has no profile or cannot connect, it scans for visible networks and orders them by signal strength. Tap **Scan** or press **R** to rescan or choose another network. Tap **Disconnect** or press **Del** to disconnect. Tap **Forget** or press **F** to clear the saved profile.
+On startup, the device tries the most recently used network first. Tap **Scan** or press **R** to rescan or choose another network. Tap **Disconnect** or press **Del** to disconnect. Tap **Forget** or press **F** to remove the selected or connected network's profile.
 
-**Settings → Wi-Fi reconnect** controls background retries to the last saved network. It is on by default and saves when leaving Settings. After losing the connection, the T-Deck searches for the saved network after five seconds, then doubles the wait between attempts up to five minutes. The radio powers down between attempts. Tap **Join saved** or press **J** in the network list to use the saved credentials on demand. A manual disconnect stops the background retries until you connect again.
+**Settings → Wi-Fi reconnect** controls background scans and retries. It is on by default and saves when leaving Settings. After losing the connection, the T-Deck scans for known networks after five seconds, then doubles the wait between attempts up to five minutes. The radio powers down between attempts. Tap **J Join last** or press **J** to join the most recently used network on demand. A manual disconnect stops the background retries until you connect again.
 
 ## Device settings
 
 Open Settings from Home or press **G** from the Wi-Fi list or IP screen. Tap **Prev/Next** or press **Q/P** to change the whole page. **W/S** moves one row at a time and changes the page when the selection crosses a page boundary. Tap **−/+** or press **A/D** to adjust the display front light and keyboard backlight in 10% steps.
 
-**Wi-Fi** turns off the ESP32 radio and keeps the saved network profile. Turning it back on attempts to reconnect. **Mobile data** controls whether the firmware can make requests such as NTP over the modem's data connection. The modem remains registered for calls, SMS, and operator-provided time. Both settings save when leaving Settings.
+**Wi-Fi** turns off the ESP32 radio and keeps the saved network profiles. Turning it back on attempts to reconnect. **Mobile data** controls whether the firmware can make requests such as NTP over the modem's data connection. The modem remains registered for calls, SMS, and operator-provided time. Both settings save when leaving Settings.
 
 Tap **Vibrations** or press **Enter** on that row to toggle feedback. **A** turns it off and **D** turns it on. With vibrations enabled, tap **Test vibration** or press **Enter** on that row to play a brief double click. Leaving Settings saves the values for the next boot. **H** and **Del** both save and return home.
 
@@ -122,11 +122,11 @@ Open and refresh **SMS** before exporting it to include recent deliveries. The e
 
 Open **Web** from Home or press **E** after Wi-Fi connects and the clock synchronizes. If NTP is blocked, set the date and time in Settings first. Tap an article, or use **W/S** and **Enter**. Read with **Prev/Next** or **Q/P**. Open **Links** with a tap, **L**, or **Enter**, then choose a related article. **Back** or **Del** returns to the previous view or restores the previous article at its original page. Back also cancels a download. The reader keeps up to three previous articles in memory.
 
-Tap **Find** or press **F** on the bookmark or results list. Type the start of an article title on the keyboard without accents and press **Enter** or tap **Find**. Use **Del** to erase a character and **Alt** to leave the editor. Choose one of up to six results. **Back** from a result article restores the results list. [MediaWiki Prefixsearch API](https://www.mediawiki.org/wiki/API:Prefixsearch)
+Tap **Find** or press **F** on the bookmark or results list. Type the start of an article title on the keyboard without accents and press **Enter** or tap **Find**. Use **Del** to erase a character and **Back** or the left bezel button to leave the editor. Choose one of up to six results. **Back** from a result article restores the results list. [MediaWiki Prefixsearch API](https://www.mediawiki.org/wiki/API:Prefixsearch)
 
 The Wikipedia view reads introductions and related titles from the Czech Wikipedia API and caps each JSON response at 8 KiB. USB serial **E** opens the reader from Home, and `?` reports its current page or list. [Czech Wikipedia](https://cs.wikipedia.org/) · [TextExtracts API](https://www.mediawiki.org/wiki/Extension:TextExtracts)
 
-Tap **U URL** or press **U** on the bookmark or results list. Enter a full HTTPS address and tap **Open** or press **Enter**. Tap **Insert https://** to start with the prefix. Hold **Shift** for punctuation and numbers. **Sym** cycles through lowercase, uppercase, and extra symbols. **Del** erases a character and **Alt** goes back. Read with **Prev/Next** or **Q/P**.
+Tap **U URL** or press **U** on the bookmark or results list. The editor starts with `https://`. Type the hostname and path, then tap **Open** or press **Enter**. Hold **Shift** for the numbers and punctuation printed on the physical keys. **Alt** switches letter case and **Sym** cycles through letters, printed symbols, and extra symbols. **Del** erases a character. Tap **Reset URL** or press **Mic** to start again from the prefix.
 
 The approved hostnames are **example.com**, **www.iana.org**, **www.rfc-editor.org**, and **en.wikipedia.org**. Try the IANA help page for HTML or RFC 1149 for plain text. The reader displays the source and up to 8 KiB of extracted text in its built-in font, and caps the downloaded body at 32 KiB. It verifies TLS certificates and connects only to the approved HTTPS host on port 443. HTTP redirects are blocked, and images, styles, scripts, and linked pages are never fetched automatically. Addresses stay in RAM and are omitted from serial diagnostics. [IANA help page](https://www.iana.org/help/example-domains) · [RFC 1149](https://www.rfc-editor.org/rfc/rfc1149.txt)
 
@@ -134,9 +134,13 @@ For a direct English Wikipedia article URL such as `https://en.wikipedia.org/wik
 
 ## Gemini experiment
 
-Open **Gemini** from its Home tile or press **X**. Choose **Setup** or press **G** and enter one capsule hostname and the SHA-256 fingerprint of its TLS certificate from a source you trust. The fingerprint accepts 64 hexadecimal digits, with or without colons. Tap **Clear pin** or press **Mic** on the hostname screen to remove the saved capsule. Choose **URL** or press **U** to open the address editor with the configured capsule already filled in. A configured IPv4 address can be used for a local test fixture.
+Open **Gemini** from its Home tile or press **X**. Choose **Setup** or press **G** and enter one capsule hostname and the SHA-256 fingerprint of its TLS certificate from a source you trust. The fingerprint accepts 64 hexadecimal digits, with or without colons. Tap **Clear pin** or press **Mic** on the hostname screen to remove the saved capsule. Choose **URL** or press **U** to start with `gemini://`. Tap **Capsule address** to fill in the configured capsule's root. The physical keyboard uses the same controls as Web. A configured IPv4 address can be used for a local test fixture.
 
 The client uses TLS 1.2 over TCP port 1965. It checks the pinned leaf certificate and its dates before sending the URL. A changed certificate requires a fresh verified fingerprint. The reader accepts UTF‑8 Gemtext and UTF‑8 or ASCII plain text up to 8 KiB. It displays headings and link labels, blocks redirects, and stops at input requests or requests for a client certificate. HTTPS pages use the HTTPS allowlist and certificate bundle. [Gemini specification](https://geminiprotocol.net/docs/protocol-specification.gmi) · [Gemtext overview](https://geminiprotocol.net/docs/gemtext.gmi)
+
+### Offline reading
+
+With a page or article open in Web or Gemini, tap **Save offline** or press **S** to save its title and readable text to the microSD card. Open **Saved pages** or press **O** on the app's start screen. Choose a copy by touch or with **W/S** and **Enter**, then turn pages with **Q/P**. To delete a copy, select it, tap **D Delete** or press **D**, and confirm. **Rescan** remounts the card after reinserting it. Copies can be read with Wi-Fi off, and each app has room for 16 copies in `/offline`.
 
 ## Internet Radio
 
@@ -255,7 +259,7 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 6. Games and experiments.
    - Web reader. The prototype displays articles and links from Czech Wikipedia, previews English Wikipedia articles from direct URLs, and opens plain text and simple HTML from approved HTTPS hosts. Assess reading and navigation on the e-paper before expanding the set of sources.
    - Gemini. The read-only prototype displays Gemtext and plain text from one capsule with a saved certificate pin. Explore opening selected links on that capsule and improving certificate rollover.
-   - Offline reading. Add an opt-in microSD cache for Web and Gemini with a **Save for offline** action, bounded storage, and a way to clear saved pages. If larger documents become a priority, stream them to a temporary file and paginate from the card with explicit download and storage limits.
+   - Offline reading. Web and Gemini can save, open, and delete copies on microSD. Explore streaming larger documents to the card and paging from disk within explicit download and storage limits.
    - E-books. Files opens DRM-free EPUB text offline using the same pagination as Web. Verify reading and page turns with a physical microSD card.
    - Doom. Portrait display testing is on hold after the initial e-paper experiment.
    - Snake. Build our own grid-based game for the thumb keyboard, with a paced mode and redraws limited to the changed cells where possible.
