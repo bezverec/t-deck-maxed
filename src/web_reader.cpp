@@ -93,7 +93,7 @@ void WebReader::close()
     capsuleInput_.reset();
     offlinePage_.reset();
     livePage_.reset();
-    while (webHistoryCount_) webHistory_[--webHistoryCount_].content.reset();
+    while (pageHistoryCount_) pageHistory_[--pageHistoryCount_].content.reset();
 }
 
 void WebReader::download(void* context)
@@ -209,7 +209,10 @@ void WebReader::update()
     if (request_.error) {
         request_.page.reset();
         notice_ = request_.error;
-        if (request_.certificateChanged) view_ = View::ChangedCertificate;
+        if (request_.certificateChanged) {
+            approvalOrigin_ = view_;
+            view_ = View::ChangedCertificate;
+        }
         if (request_.kind == RequestKind::Page || request_.kind == RequestKind::Gemini ||
             request_.kind == RequestKind::ProbeCapsule) {
             Serial.printf("%s | Page refused | %s\n", appName(), notice_);
@@ -217,18 +220,19 @@ void WebReader::update()
         return;
     }
     if (request_.kind == RequestKind::ProbeCapsule) {
+        approvalOrigin_ = view_;
         view_ = View::TrustCapsule;
         notice_ = "";
         Serial.println("Gemini | Awaiting capsule trust");
         return;
     }
     if (request_.kind == RequestKind::Page || request_.kind == RequestKind::Gemini) {
-        if (view_ == View::WebLinks) {
-            if (webHistoryCount_ == HistorySize) {
-                std::move(webHistory_ + 1, webHistory_ + HistorySize, webHistory_);
-                --webHistoryCount_;
+        if (view_ == View::PageLinks) {
+            if (pageHistoryCount_ == HistorySize) {
+                std::move(pageHistory_ + 1, pageHistory_ + HistorySize, pageHistory_);
+                --pageHistoryCount_;
             }
-            webHistory_[webHistoryCount_++] = {std::move(livePage_), pages_.page()};
+            pageHistory_[pageHistoryCount_++] = {std::move(livePage_), pages_.page()};
         }
         livePage_ = std::move(request_.page);
         restorePage(0);
@@ -374,7 +378,7 @@ void WebReader::acceptCapsule()
         return;
     }
     Serial.println("Gemini | Capsule trust saved");
-    view_ = View::Address;
+    view_ = approvalOrigin_;
     startRequest(RequestKind::Gemini);
 }
 
@@ -477,9 +481,9 @@ void WebReader::prepareArticle(unsigned page)
 
 void WebReader::showLinks()
 {
-    const bool webPage = view_ == View::Page;
-    if (webPage ? livePage_->linkCount : article_.linkCount) {
-        view_ = webPage ? View::WebLinks : View::Links;
+    const bool isPage = view_ == View::Page;
+    if (isPage ? livePage_->linkCount : article_.linkCount) {
+        view_ = isPage ? View::PageLinks : View::Links;
         notice_ = "";
         selected_ = 0;
         redraw_ = true;
@@ -500,11 +504,8 @@ bool WebReader::back()
     } else if (view_ == View::Search) {
         view_ = searchOrigin_;
         notice_ = "";
-    } else if (view_ == View::ApproveDomain) {
+    } else if (view_ == View::ApproveDomain || view_ == View::TrustCapsule || view_ == View::ChangedCertificate) {
         view_ = approvalOrigin_;
-        notice_ = "";
-    } else if (view_ == View::TrustCapsule || view_ == View::ChangedCertificate) {
-        view_ = View::Address;
         notice_ = "";
     } else if (view_ == View::ForgetCapsule) {
         view_ = View::CapsuleHost;
@@ -517,8 +518,8 @@ bool WebReader::back()
         selected_ = 0;
         notice_ = "";
     } else if (view_ == View::Page) {
-        if (webHistoryCount_) {
-            auto& previous = webHistory_[--webHistoryCount_];
+        if (pageHistoryCount_) {
+            auto& previous = pageHistory_[--pageHistoryCount_];
             livePage_ = std::move(previous.content);
             restorePage(previous.page);
         } else {
@@ -545,7 +546,7 @@ bool WebReader::back()
     } else if (view_ == View::Links) {
         view_ = View::Article;
         notice_ = "";
-    } else if (view_ == View::WebLinks) {
+    } else if (view_ == View::PageLinks) {
         view_ = View::Page;
         notice_ = "";
     } else if (view_ == View::Article) {
@@ -567,7 +568,7 @@ bool WebReader::back()
 
 unsigned WebReader::itemCount() const
 {
-    if (view_ == View::WebLinks) return livePage_->linkCount;
+    if (view_ == View::PageLinks) return livePage_->linkCount;
     if (view_ == View::Domains) return domains_.count();
     if (view_ == View::Results) return results_.count;
     return view_ == View::Bookmarks ? BookmarkCount : article_.linkCount;
@@ -575,7 +576,7 @@ unsigned WebReader::itemCount() const
 
 const char* WebReader::itemTitle(unsigned index) const
 {
-    if (view_ == View::WebLinks) return livePage_->links[index].title;
+    if (view_ == View::PageLinks) return livePage_->links[index].title;
     if (view_ == View::Domains) return domains_.name(index);
     if (view_ == View::Results) return results_.titles[index];
     return view_ == View::Bookmarks ? Bookmarks[index] : article_.links[index];
@@ -592,8 +593,8 @@ void WebReader::selectItem()
         view_ = View::ForgetDomain;
         notice_ = "";
         redraw_ = true;
-    } else if (view_ == View::WebLinks) {
-        request(livePage_->links[selected_].url, RequestKind::Page);
+    } else if (view_ == View::PageLinks) {
+        request(livePage_->links[selected_].url, mode_ == Mode::Gemini ? RequestKind::Gemini : RequestKind::Page);
     } else {
         request(itemTitle(selected_));
     }
@@ -927,7 +928,7 @@ void WebReader::draw(Adafruit_GFX& display) const
     }
     display.setCursor(12, 48);
     if (view_ == View::OfflinePage) display.print("Offline copy");
-    else if (view_ == View::Page || view_ == View::WebLinks) printTitle(display, livePage_->host, 35);
+    else if (view_ == View::Page || view_ == View::PageLinks) printTitle(display, livePage_->host, 35);
     else if (view_ == View::Domains) display.print("Web");
     else if (editingCapsule()) display.print("Gemini Advanced");
     else if (view_ != View::Address || mode_ == Mode::Web) {
@@ -1021,7 +1022,7 @@ void WebReader::draw(Adafruit_GFX& display) const
         display.print(notice_);
         if (!running_ || request_.cancelled.load()) Ui::button(display, Find, url ? "Open" : "Find");
     } else {
-        display.print(view_ == View::Links ? "Related articles" : view_ == View::WebLinks ? "Page links" :
+        display.print(view_ == View::Links ? "Related articles" : view_ == View::PageLinks ? "Page links" :
                       view_ == View::Domains ? "Approved custom domains" :
                       view_ == View::Results ? "Search results" : "Choose an article");
         const unsigned first = firstItem();
@@ -1069,9 +1070,9 @@ void WebReader::printStatus() const
     } else if (view_ == View::Page) {
         Serial.printf("%s | Page | Host: %s | Page: %u/%u\n",
                       appName(), pageHostForStatus(), pages_.page() + 1, pages_.count());
-    } else if (view_ == View::WebLinks || view_ == View::Domains) {
-        Serial.printf("Web | %s | Items: %u | %s\n", view_ == View::WebLinks ? "Page links" : "Approved domains",
-                      itemCount(), notice_);
+    } else if (view_ == View::PageLinks || view_ == View::Domains) {
+        Serial.printf("%s | %s | Items: %u | %s\n", appName(),
+                      view_ == View::PageLinks ? "Page links" : "Approved domains", itemCount(), notice_);
     } else if (view_ == View::ApproveDomain) {
         Serial.printf("Web | Awaiting domain approval%s%s\n", *notice_ ? " | " : "", notice_);
     } else if (view_ == View::ForgetDomain) {

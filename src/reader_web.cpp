@@ -297,12 +297,7 @@ void readHtml(const char* input, const ReaderWeb::Address& base, ReaderWeb::Page
         if (!inLink) return;
         inLink = false;
         linkLabel.finish();
-        for (unsigned i = 0; i < page.linkCount; ++i) {
-            if (strcmp(target.url, page.links[i].url) == 0) return;
-        }
-        auto& link = page.links[page.linkCount++];
-        snprintf(link.url, sizeof(link.url), "%s", target.url);
-        snprintf(link.title, sizeof(link.title), "%s", *label ? label : target.host);
+        ReaderWeb::addLink(page, target, label);
     };
     constexpr const char* Hidden[] = {"script", "style", "nav", "footer", "form",
                                       "iframe", "object", "template", "svg"};
@@ -423,9 +418,9 @@ const char* parseUrl(const char* input, const char* scheme, bool gemini, Address
     return nullptr;
 }
 
-void removeDotSegments(Address& address)
+void removeDotSegments(Address& address, size_t schemeLength)
 {
-    char* path = address.url + sizeof(HttpsScheme) - 1 + strlen(address.host);
+    char* path = address.url + schemeLength + strlen(address.host);
     const char* query = path + strcspn(path, "?");
     char normalized[UrlBytes + 1];
     size_t written = 0;
@@ -473,28 +468,34 @@ const char* parseHttpsAddress(const char* input, Address& address)
 {
     if (!startsWith(input, HttpsScheme)) return "Enter an HTTPS address.";
     if (const auto error = parseUrl(input, HttpsScheme, false, address)) return error;
-    removeDotSegments(address);
+    removeDotSegments(address, sizeof(HttpsScheme) - 1);
     return nullptr;
 }
 
 const char* parseGeminiAddress(const char* input, Address& address)
 {
     if (!startsWith(input, GeminiScheme)) return "Enter a Gemini address.";
-    return parseUrl(input, GeminiScheme, true, address);
+    if (const auto error = parseUrl(input, GeminiScheme, true, address)) return error;
+    removeDotSegments(address, sizeof(GeminiScheme) - 1);
+    return nullptr;
 }
 
 bool resolveLink(const Address& base, const char* href, Address& target)
 {
     if (!*href || *href == '#') return false;
-    if (startsWith(href, HttpsScheme)) {
-        return !parseHttpsAddress(href, target) && strcmp(base.url, target.url) != 0;
+    const bool gemini = startsWith(base.url, GeminiScheme);
+    const char* scheme = gemini ? GeminiScheme : HttpsScheme;
+    const size_t schemeLength = strlen(scheme);
+    const auto parse = gemini ? parseGeminiAddress : parseHttpsAddress;
+    if (startsWith(href, scheme)) {
+        return !parse(href, target) && strcmp(base.url, target.url) != 0;
     }
     char url[UrlBytes + 1];
     int bytes = 0;
     if (href[0] == '/' && href[1] == '/') {
-        bytes = snprintf(url, sizeof(url), "https:%s", href);
+        bytes = snprintf(url, sizeof(url), "%.*s%s", static_cast<int>(schemeLength - 2), scheme, href);
     } else {
-        const size_t origin = sizeof(HttpsScheme) - 1 + strlen(base.host);
+        const size_t origin = schemeLength + strlen(base.host);
         size_t prefix = origin;
         if (*href != '/') {
             const size_t pathEnd = origin + strcspn(base.url + origin, "?");
@@ -506,8 +507,19 @@ bool resolveLink(const Address& base, const char* href, Address& target)
         }
         bytes = snprintf(url, sizeof(url), "%.*s%s", static_cast<int>(prefix), base.url, href);
     }
-    return bytes > 0 && bytes < static_cast<int>(UrlBytes) && !parseHttpsAddress(url, target) &&
+    return bytes > 0 && bytes < static_cast<int>(UrlBytes) && !parse(url, target) &&
            strcmp(base.url, target.url) != 0;
+}
+
+void addLink(Page& page, const Address& target, const char* title)
+{
+    if (page.linkCount == MaxLinks) return;
+    for (unsigned i = 0; i < page.linkCount; ++i) {
+        if (strcmp(target.url, page.links[i].url) == 0) return;
+    }
+    auto& link = page.links[page.linkCount++];
+    snprintf(link.url, sizeof(link.url), "%s", target.url);
+    snprintf(link.title, sizeof(link.title), "%s", *title ? title : target.host);
 }
 
 const char* fetch(const Address& address, const std::atomic<bool>& cancelled, Page& page)

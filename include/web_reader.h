@@ -30,7 +30,7 @@ public:
 private:
     enum class View {
         Bookmarks, Search, Results, Article, Links, Address, Page, GeminiHome, CapsuleHost, CapsulePin,
-        OfflineList, OfflinePage, OfflineDelete, WebLinks, ApproveDomain, Domains, ForgetDomain,
+        OfflineList, OfflinePage, OfflineDelete, PageLinks, ApproveDomain, Domains, ForgetDomain,
         TrustCapsule, ChangedCertificate, ForgetCapsule
     };
     enum class Keyboard { Letters, Symbols, Extra };
@@ -52,7 +52,7 @@ private:
         Wiki::Article article;
         unsigned page;
     };
-    struct WebHistoryEntry {
+    struct PageHistoryEntry {
         std::unique_ptr<ReaderWeb::Page> content;
         unsigned page;
     };
@@ -106,8 +106,8 @@ private:
     Wiki::SearchResults results_;
     HistoryEntry history_[HistorySize];
     unsigned historyCount_ = 0;
-    WebHistoryEntry webHistory_[HistorySize]{};
-    unsigned webHistoryCount_ = 0;
+    PageHistoryEntry pageHistory_[HistorySize]{};
+    unsigned pageHistoryCount_ = 0;
     std::unique_ptr<ReaderWeb::Page> livePage_;
     WebDomains domains_;
     Reader::Pages pages_;

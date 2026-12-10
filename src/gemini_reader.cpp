@@ -208,7 +208,32 @@ const char* textType(const char* header, bool& gemtext)
     return nullptr;
 }
 
-void gemtextToText(char* source, ReaderWeb::Page& page)
+char* readGemtextLink(char* url, char* end, const ReaderWeb::Address& base, ReaderWeb::Page& page)
+{
+    while (url < end && space(*url)) ++url;
+    char* urlEnd = url;
+    while (urlEnd < end && !space(*urlEnd)) ++urlEnd;
+    char* label = urlEnd;
+    while (label < end && space(*label)) ++label;
+    char* text = label < end ? label : url;
+    if (url != urlEnd && page.linkCount < ReaderWeb::MaxLinks) {
+        const char separator = *urlEnd;
+        *urlEnd = '\0';
+        ReaderWeb::Address target;
+        if (ReaderWeb::resolveLink(base, url, target)) {
+            char title[sizeof(ReaderWeb::Link::title)];
+            const char lineEnd = *end;
+            *end = '\0';
+            Reader::displayText(text, title, sizeof(title));
+            *end = lineEnd;
+            ReaderWeb::addLink(page, target, title);
+        }
+        *urlEnd = separator;
+    }
+    return text;
+}
+
+void gemtextToText(char* source, const ReaderWeb::Address& address, ReaderWeb::Page& page)
 {
     char* out = source;
     char* line = source;
@@ -224,12 +249,7 @@ void gemtextToText(char* source, ReaderWeb::Page& page)
             char* text = line;
             if (!preformatted) {
                 if (end - text >= 2 && memcmp(text, "=>", 2) == 0) {
-                    text += 2;
-                    while (text < end && space(*text)) ++text;
-                    char* label = text;
-                    while (label < end && !space(*label)) ++label;
-                    while (label < end && space(*label)) ++label;
-                    if (label < end) text = label;
+                    text = readGemtextLink(text + 2, end, address, page);
                 } else {
                     while (text < end && *text == '#' && text - line < 3) ++text;
                     if (text > line && text < end && *text == ' ') {
@@ -384,6 +404,7 @@ const char* fetch(const ReaderWeb::Address& address, const Capsule& capsule, con
 {
     certificateChanged = false;
     if (!*address.host || !*capsule.host || strcmp(address.host, capsule.host) != 0) return "Domain is not approved.";
+    page.linkCount = 0;
     Connection connection(cancelled);
     uint8_t actual[PinBytes];
     if (const auto error = connection.handshake(capsule.host, actual)) return error;
@@ -427,7 +448,7 @@ const char* fetch(const ReaderWeb::Address& address, const Capsule& capsule, con
     body[size] = '\0';
     snprintf(page.host, sizeof(page.host), "%s", address.host);
     page.title[0] = '\0';
-    if (gemtext) gemtextToText(body.get(), page);
+    if (gemtext) gemtextToText(body.get(), address, page);
     else Reader::displayText(body.get(), page.text, sizeof(page.text));
     if (!page.title[0]) snprintf(page.title, sizeof(page.title), "%s", capsule.host);
     return page.text[strspn(page.text, " \t\r\n")] ? nullptr : "No readable text in this page.";

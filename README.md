@@ -142,7 +142,9 @@ Open **Gemini** from its Home tile or press **X**, then choose **URL** or press 
 
 The client uses TLS 1.2 over TCP port 1965. It checks the saved leaf fingerprint and certificate dates before sending the URL. If the certificate changes, the reader blocks the page and keeps the saved fingerprint. After verifying the new fingerprint independently, open **Advanced** or press **G**, enter the hostname and enter the verified SHA-256 fingerprint. The editor accepts 64 hexadecimal digits, with or without colons. To remove an entry, enter its hostname in **Advanced**, choose **Forget pin** or press **Mic**, then confirm. The device stores up to 12 capsule pins and retains the manually configured pin from previous versions.
 
-The reader accepts UTF‑8 Gemtext and UTF‑8 or ASCII plain text up to 8 KiB. It displays headings and link labels, blocks redirects, and stops at input requests or requests for a client certificate. HTTPS pages use the HTTPS allowlist and certificate bundle. [Gemini specification](https://geminiprotocol.net/docs/protocol-specification.gmi) · [Gemtext overview](https://geminiprotocol.net/docs/gemtext.gmi)
+On a Gemtext page, tap **Links** or press **L** or **Enter**, then select a Gemini link by touch or with **W/S** and **Enter**. Use **Q/P** to page through the list. Relative links resolve against the loaded page and links to a new capsule use the same trust prompt as a typed address. **Back** or **Del** restores the previous page at its original reading position. The reader keeps up to three previous pages in memory.
+
+The reader accepts UTF‑8 Gemtext and UTF‑8 or ASCII plain text up to 8 KiB. It displays headings and link labels, blocks redirects, and stops at input requests or requests for a client certificate. HTTPS pages use the Web reader's HTTPS allowlist and certificate bundle. [Gemini specification](https://geminiprotocol.net/docs/protocol-specification.gmi) · [Gemtext specification](https://geminiprotocol.net/docs/gemtext-specification.gmi)
 
 ### Offline reading
 
@@ -276,7 +278,7 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 5. Internet radio. Audio streams four built-in Czech Radio stations over Wi-Fi using the shared volume and output controls.
 6. Games and experiments.
    - Web reader. The prototype opens articles and plain text or simple HTML, follows links, keeps a short back history, and supports custom HTTPS domains. Explore extracting the main article from more layouts, handling controlled redirects, and reading longer documents.
-   - Gemini. The reader displays Gemtext and plain text from capsules with saved certificate pins, with first-visit trust and a warning when a certificate changes. Explore opening selected Gemini links.
+   - Gemini. The reader displays Gemtext and plain text, follows Gemini links, and keeps a short back history. First-visit trust and certificate change warnings also apply when opening links.
    - Offline reading. Web and Gemini can save, open, and delete copies on microSD. Explore streaming larger documents to the card and paging from disk within explicit download and storage limits.
    - E-books. Files opens DRM-free EPUB text offline using the same pagination as Web. Verify reading and page turns with a physical microSD card.
    - Doom. Portrait display testing is on hold after the initial e-paper experiment.

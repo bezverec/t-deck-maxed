@@ -33,5 +33,6 @@ const char* parseHttpsAddress(const char* input, Address& address);
 bool builtInHost(const char* host);
 const char* parseGeminiAddress(const char* input, Address& address);
 bool resolveLink(const Address& base, const char* href, Address& target);
+void addLink(Page& page, const Address& target, const char* title);
 const char* fetch(const Address& address, const std::atomic<bool>& cancelled, Page& page);
 }
