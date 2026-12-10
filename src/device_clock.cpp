@@ -218,7 +218,12 @@ const char* sourceLabel(Source selection)
     return "";
 }
 
-SetResult setLocalTime(const LocalTime& local, ClockChoice choice)
+time_t utcNow()
+{
+    return source == Source::Unsynced ? 0 : time(nullptr);
+}
+
+SetResult localToUtc(const LocalTime& local, ClockChoice choice, time_t& utc)
 {
     if (!validDate(local)) return SetResult::Invalid;
 
@@ -231,7 +236,15 @@ SetResult setLocalTime(const LocalTime& local, ClockChoice choice)
     if (standard && daylight && standardUtc != daylightUtc && choice == ClockChoice::Unspecified) {
         return SetResult::Ambiguous;
     }
-    const time_t utc = daylight && (!standard || choice == ClockChoice::Daylight) ? daylightUtc : standardUtc;
+    utc = daylight && (!standard || choice == ClockChoice::Daylight) ? daylightUtc : standardUtc;
+    return SetResult::Ok;
+}
+
+SetResult setLocalTime(const LocalTime& local, ClockChoice choice)
+{
+    time_t utc = 0;
+    const auto result = localToUtc(local, choice, utc);
+    if (result != SetResult::Ok) return result;
     ntpUpdated.exchange(false);
     if (!setUtc(utc)) return SetResult::Failed;
     source = Source::Manual;

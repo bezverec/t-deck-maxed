@@ -2,13 +2,15 @@
 
 Experimental PlatformIO firmware for the LILYGO T-Deck Max with an ESP32-S3, a SIMCom A7682E modem, and an SX1262 LoRa radio. The startup screen shows the **T-Deck MAXed** logo and firmware version. The 240 × 320 portrait e-paper display then shows the home screen.
 
-The top bar shows icons and counts for missed calls, unread SMS, and unread LoRa messages. Tap an icon on Home to open its app. The right side shows Wi-Fi, battery level, and an external power symbol. `--%` appears if the battery reading is unavailable. USB serial `b` reports the counts and the charger state.
+The top bar shows icons and counts for missed calls, unread SMS, unread LoRa messages, and pending reminders. Tap a call or message icon on Home to open its app. Tap the bell while unlocked to open **Reminders**. The right side shows Wi-Fi, battery level, and an external power symbol. `--%` appears if the battery reading is unavailable. USB serial `b` reports the counts and the charger state.
 
 Open **Settings → Notifications** for separate **Calls**, **SMS**, and **LoRa** profiles. Each profile saves its own vibration switch and one of **Silent**, **Beep**, **Chime**, or **Melody**. All three profiles start silent with vibration off. The **T Test** button plays the selected profile locally. Alerts use the volume and speaker or headphone setting under **Audio**. Call alerts repeat while ringing and stop when the call is answered, declined, or ended. SMS and LoRa alerts play once per reception and work on the **Normal** lock screen. Message sounds use the audio output when it is free.
 
 ## Date and time
 
 Home and the lock screen show the local time, weekday, and date. Open **Clock** from Home or press the physical **T** key to see seconds, the time zone, and the current time source.
+
+In **Clock**, tap **Stopwatch** or **Countdown**, or press **S** or **C**. Use **Enter** to start, pause or resume and **R** to reset. For the countdown, enter a duration such as `130` for 1 minute and 30 seconds. Use the touch keypad or hold **Shift** to enter numbers. Both tools keep running in the background while the device is on, including while locked. The countdown adds a bell alert when it reaches zero. A restart resets the stopwatch and countdown.
 
 The clock synchronizes over Wi-Fi with NTP or uses UTC from a valid GPS fix when NTP is unavailable. With an unlocked SIM and a registered modem, the clock can also use cellular network time (NITZ). If the modem has no valid network time and an active mobile data connection, it can query the configured NTP servers over mobile data. Cellular time fills in an unset clock and leaves an existing Wi-Fi, GPS, or manual time in use. The saved local-time and summer-time rules still apply. Diagnostics shows the last sync source. Send `t` over USB serial to read the clock.
 
@@ -20,7 +22,7 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, **Web**, **Power off**, **Phone**, **Clock**, and **Weather** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. **Q/P** work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
+Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, **Web**, **Power off**, **Phone**, **Clock**, **Weather**, **Notepad**, and **Calendar** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. **Q/P** work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
 
 Open **Settings → Tile order** to rearrange the Home tiles. Tap a row and use **Up/Down**, or select it with **W/S** and move it with **A/D**. Use **Prev/Next** or **Q/P** to browse the rest of the list. **Save** or **Enter** applies the order and keeps it across restarts. **Default** restores the original order in the editor. Save to apply it, or use **Cancel** or **Del** to discard changes.
 
@@ -35,6 +37,14 @@ In **Settings → GPS**, choose **On** or **Off**. Off cuts power to the receive
 USB serial `l` can start the lock. In **Power saver**, USB disconnects while the processor sleeps. Reopen the serial monitor after pressing **U**. Send `z` for the selected mode and the last session's sleep and keypad wake statistics. For a battery-only check, unplug USB and leave the device locked in **Power saver** for about two minutes. Wake with **U**, reconnect USB, and send `z` to read the last sample. **Diagnostics** and USB serial `b` show the battery gauge's current reading and remaining capacity.
 
 Open the **Power off** tile on Home to shut down. Tap **Power off**, or use **D** to select it and **Enter** to confirm. **Cancel** is selected when the dialog opens. The firmware stops the peripherals, unmounts microSD, and puts the ESP32-S3 into deep sleep. The battery and USB charging circuit stay connected. The e-paper keeps the **Powered off** message. Press the physical **RESET** button to boot again. Save any recordings kept in RAM before powering off. [LILYGO board schematic](https://github.com/Xinyuan-LilyGO/T-Deck-MAX/blob/master/hardware/T-Deck%20Pro%20Max%20V0.1%2025-09-11/T-Deck%20Pro%20Max%20V0.1%2025-09-11.pdf) · [ESP32-S3 sleep modes](https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32s3/api-reference/system/sleep_modes.html)
+
+## Notepad and Calendar
+
+Open **Notepad** from Home or press **N**. Tap **New** or press **N** in the list to create a note. Tap an existing row or select it and press **Enter** to open it. In the editor, **Shift + Enter** adds a line, **Enter** saves, and **Shift + Del** cancels. Use the arrow buttons to move the cursor or turn on **Sym** and hold **Shift** with **A/D**. Use **D** in the list to delete the selected note after confirmation. The first line identifies each note in the list. Notepad holds up to 12 notes of 512 characters each.
+
+Open **Calendar** from Home or press **B**. Tap a day to see its agenda. On the keyboard, use **A/D** to move by day, **W/S** by week, **Q/P** by month, **T** to return to today, and **Enter** to open the selected day. **N** creates an event for the selected date. Type its title, cycle fields with **Alt** and enter its local time as four digits. Tap **Reminder** or press **Space** in that field to turn the reminder on. **Enter** saves. An agenda entry opens for editing, and **D** deletes it after confirmation. Calendar holds up to 24 events and uses the device's time zone rules.
+
+Reminders appear at the event's start time once the device has a valid clock. Open the bell or press **R** from Home or Calendar. Select an alert and press **Enter** or tap **Dismiss** to clear it. Calendar events, pending reminders, and notes are stored in a dedicated 128 KiB internal flash partition and survive restart. Use a full PlatformIO upload when upgrading from a firmware version before v00.41.00 so the new partition table is installed.
 
 ## Weather
 
@@ -202,6 +212,7 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
 
 1. Audio through the ES8311. The Audio app provides a speaker test, volume, and short recordings in RAM.
 2. microSD. Recorder saves and opens WAV clips on the card. Files browses folders and streams PCM WAV from the list. Verify pagination, navigation, and playback with a physical card.
+   - Consider an opt-in microSD storage or export option for notes, calendar events, contacts, call history, and messages. Handle a missing card and verify migration in both directions. For SMS, account for messages already stored on the modem or SIM.
 3. Power and field testing. Measure battery use while locked and verify GPS and GPS time sync outdoors.
    - Plan the locked power policy alongside incoming LoRa messages and cellular calls. In normal mode, keep the LoRa receiver listening and the cellular modem registered when those services are enabled. Verify on hardware that a LoRa receive interrupt and the modem's ring indication can wake the ESP32 and deliver an alert while the keypad stays locked. Keep the processor awake for an enabled service until that wake path passes testing.
    - Lock mode now offers **Normal** and **Power saver**. LoRa can stay online in **Normal**. Extend the mode status when cellular reception is added.

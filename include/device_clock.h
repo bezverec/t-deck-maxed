@@ -38,6 +38,8 @@ bool setServers(const Servers& next);
 const char* modeLabel(Mode mode);
 Mode currentMode();
 const char* sourceLabel(Source source);
+time_t utcNow();
+SetResult localToUtc(const LocalTime& local, ClockChoice choice, time_t& utc);
 SetResult setLocalTime(const LocalTime& local, ClockChoice choice);
 bool needsCellularTime();
 bool setCellularUtc(time_t utc);

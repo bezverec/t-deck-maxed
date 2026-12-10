@@ -13,14 +13,17 @@
 #include <soc/usb_serial_jtag_reg.h>
 #include <soc/usb_serial_jtag_struct.h>
 #include <soc/rtc_cntl_reg.h>
+#include <sys/time.h>
 
 #include "audio_codec.h"
 #include "audio_menu.h"
 #include "board_io.h"
 #include "board_pins.h"
 #include "calculator.h"
+#include "calendar_app.h"
 #include "card_recordings.h"
 #include "cellular_time.h"
+#include "clock_tools.h"
 #include "contacts.h"
 #include "contacts_menu.h"
 #include "device_clock.h"
@@ -32,7 +35,9 @@
 #include "max_unicorn.h"
 #include "mesh_menu.h"
 #include "mesh_radio.h"
+#include "notepad.h"
 #include "ntp_menu.h"
+#include "organizer_store.h"
 #include "phone_menu.h"
 #include "power_status.h"
 #include "sim_pin_menu.h"
@@ -67,6 +72,9 @@ AudioMenu audio;
 NotificationSettings notifications(audio, settings);
 FilesMenu files(audio);
 Calculator calculator;
+CalendarApp calendar;
+ClockTools clockTools;
+Notepad notepad;
 MeshMenu meshMenu;
 ContactsMenu contactsMenu;
 HomeLayout homeLayout;
@@ -79,13 +87,14 @@ SmsMenu smsMenu;
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
                     Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
                     ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, Sms, PowerOff, Clock, Locked, Notifications,
-                    Messages, Weather };
+                    Messages, Weather, Notepad, Calendar, Reminders };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 enum class PowerOffChoice { Cancel, Confirm, Shutdown };
 Screen screen = Screen::Home;
 Screen simPinBack = Screen::Diagnostics;
 Screen phoneBack = Screen::Home;
 Screen selectedInbox = Screen::Sms;
+Screen remindersBack = Screen::Home;
 PowerOffChoice powerOffChoice = PowerOffChoice::Cancel;
 int selectedApp = 0;
 bool fullRedraw = true;
@@ -106,12 +115,13 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.40.01";
+constexpr char FirmwareVersion[] = "v00.41.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
-constexpr Ui::Rect NotificationSlots[] = {{86, 0, 34, 35}, {120, 0, 34, 35}, {154, 0, 34, 35}};
-constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh};
+constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
+constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
+constexpr unsigned ReminderSlot = 3;
 constexpr std::array<Screen, 2> MessageInboxes{{Screen::Sms, Screen::Mesh}};
-std::array<unsigned, 3> displayedNotifications{};
+std::array<unsigned, 4> displayedNotifications{};
 constexpr Ui::Rect RefreshButton{12, 246, 68, 34};
 constexpr Ui::Rect NetworkTestsButton{86, 246, 68, 34};
 constexpr Ui::Rect CellularButton{160, 246, 68, 34};
@@ -233,7 +243,7 @@ enum class AtResponse { Normal, Shutdown, Private, PrivateList };
 
 uint32_t phoneCallTimestamp()
 {
-    return DeviceClock::reading().source == DeviceClock::Source::Unsynced ? 0 : static_cast<uint32_t>(time(nullptr));
+    return static_cast<uint32_t>(DeviceClock::utcNow());
 }
 
 void noteModemLine(const String& line)
@@ -792,12 +802,16 @@ const char* chargeLabel()
 
 void updateStatusBar(bool readPowerNow = false)
 {
-    const std::array<unsigned, 3> notifications{
-        phoneHistory.missedCount(), smsMenu.unreadCount(), MeshRadio::unreadCount()
+    const std::array<unsigned, 4> notifications{
+        phoneHistory.missedCount(), smsMenu.unreadCount(), MeshRadio::unreadCount(),
+        calendar.dueCount() + clockTools.countdownAlert()
     };
     if (notifications != displayedNotifications) {
         if (screen == Screen::Messages) {
             redraw |= notifications[1] != displayedNotifications[1] || notifications[2] != displayedNotifications[2];
+        }
+        if (screen == Screen::Reminders) {
+            redraw |= notifications[ReminderSlot] != displayedNotifications[ReminderSlot];
         }
         displayedNotifications = notifications;
         headerRedraw = true;
@@ -836,8 +850,9 @@ void printStatusBar()
     }
     Serial.printf("Status bar | Battery: %s | Power: %s | %s | Charger: %s\n",
                   battery, chargeLabel(), wifiLabel(), charger);
-    Serial.printf("Notifications | Missed: %u | SMS: %u | LoRa: %u\n",
-                  phoneHistory.missedCount(), smsMenu.unreadCount(), MeshRadio::unreadCount());
+    Serial.printf("Notifications | Missed: %u | SMS: %u | LoRa: %u | Reminders: %u\n",
+                  phoneHistory.missedCount(), smsMenu.unreadCount(), MeshRadio::unreadCount(),
+                  calendar.dueCount() + clockTools.countdownAlert());
     if (screen == Screen::Home) {
         const auto* weather = Weather::readingForSelectedPlace();
         if (weather) {
@@ -875,6 +890,9 @@ const char* screenName(Screen page)
     case Screen::Contacts: return "Contacts";
     case Screen::About: return "About";
     case Screen::Clock: return "Clock";
+    case Screen::Notepad: return "Notepad";
+    case Screen::Calendar: return "Calendar";
+    case Screen::Reminders: return "Reminders";
     case Screen::TileOrder: return "Tile order";
     case Screen::Web: return "Web";
     case Screen::PowerOff: return "Power off";
@@ -898,6 +916,8 @@ Screen appScreen(Home::App app)
     case Home::App::Contacts: return Screen::Contacts;
     case Home::App::About: return Screen::About;
     case Home::App::Clock: return Screen::Clock;
+    case Home::App::Notepad: return Screen::Notepad;
+    case Home::App::Calendar: return Screen::Calendar;
     case Home::App::Weather: return Screen::Weather;
     case Home::App::Web: return Screen::Web;
     case Home::App::PowerOff: return Screen::PowerOff;
@@ -1034,10 +1054,15 @@ void drawNotification(unsigned slot, unsigned count)
         display.drawLine(x + 2, y, x + 1, y + 4, GxEPD_BLACK);
         display.drawLine(x + 10, y, x + 11, y + 4, GxEPD_BLACK);
         break;
+    case Screen::Reminders:
+        display.drawRoundRect(x + 2, y + 1, 8, 8, 3, GxEPD_BLACK);
+        display.drawFastHLine(x, y + 8, 12, GxEPD_BLACK);
+        display.drawFastHLine(x + 4, y + 10, 4, GxEPD_BLACK);
+        break;
     default: break;
     }
-    display.setCursor(x + 14, y + 2);
-    if (count > 99) display.print("99+");
+    display.setCursor(x + 12, y + 2);
+    if (count > 99) display.print("+");
     else display.print(count);
 }
 
@@ -1207,6 +1232,17 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawCircle(x, y - 5, 4, GxEPD_BLACK);
         display.drawRoundRect(x - 7, y + 1, 15, 8, 3, GxEPD_BLACK);
         break;
+    case Screen::Notepad:
+        display.drawRoundRect(x - 11, y - 14, 23, 28, 2, GxEPD_BLACK);
+        for (int row = -6; row <= 6; row += 6) display.drawFastHLine(x - 6, y + row, 13, GxEPD_BLACK);
+        break;
+    case Screen::Calendar:
+        display.drawRoundRect(x - 14, y - 11, 29, 24, 2, GxEPD_BLACK);
+        display.drawFastHLine(x - 13, y - 4, 27, GxEPD_BLACK);
+        display.drawFastVLine(x - 7, y - 15, 8, GxEPD_BLACK);
+        display.drawFastVLine(x + 7, y - 15, 8, GxEPD_BLACK);
+        display.fillRect(x - 3, y + 1, 7, 7, GxEPD_BLACK);
+        break;
     case Screen::About:
         display.drawCircle(x, y, 13, GxEPD_BLACK);
         display.fillCircle(x, y - 6, 1, GxEPD_BLACK);
@@ -1272,6 +1308,10 @@ void drawLockClock()
 
 void drawClockReadout()
 {
+    if (clockTools.page() != ClockTools::Page::Clock) {
+        clockTools.drawReadout(display);
+        return;
+    }
     char time[9];
     DeviceClock::formatWithSeconds(displayedClock, time);
     drawCenteredText(ClockReadoutTop, 4, time);
@@ -1279,6 +1319,8 @@ void drawClockReadout()
 
 void drawClock()
 {
+    clockTools.draw(display);
+    if (clockTools.page() != ClockTools::Page::Clock) return;
     drawClockReadout();
     char date[15];
     snprintf(date, sizeof(date), "%s %s", displayedClock.weekday, displayedClock.date);
@@ -1615,6 +1657,9 @@ void renderIfNeeded()
             case Screen::Contacts: contactsMenu.draw(display); break;
             case Screen::About: drawBrand(61); break;
             case Screen::Clock: drawClock(); break;
+            case Screen::Notepad: notepad.draw(display); break;
+            case Screen::Calendar: calendar.draw(display); break;
+            case Screen::Reminders: calendar.drawAlerts(display, clockTools.countdownAlert()); break;
             case Screen::TileOrder:
                 homeLayout.draw(display, [](Home::App app) { return screenName(appScreen(app)); });
                 break;
@@ -1662,7 +1707,7 @@ void updateClockDisplay(bool force = false)
     const bool dateChanged = strcmp(clock.date, displayedClock.date) != 0;
     if (screen == Screen::Home || screen == Screen::Locked) {
         readoutRedraw |= sourceChanged || minuteChanged || dateChanged;
-    } else if (screen == Screen::Clock) {
+    } else if (screen == Screen::Clock && clockTools.page() == ClockTools::Page::Clock) {
         redraw |= sourceChanged || dateChanged || strcmp(clock.zone, displayedClock.zone) != 0;
         readoutRedraw |= minuteChanged || clock.second != displayedClock.second;
     } else if (screen == Screen::Diagnostics) {
@@ -1882,8 +1927,17 @@ void sleepWhileLocked()
         return;
     }
 
-    const uint64_t untilClockUpdate = (60 - displayedClock.second) * 1000000ULL;
-    esp_err_t result = esp_sleep_enable_timer_wakeup(untilClockUpdate);
+    int64_t untilWake = (60 - displayedClock.second) * 1000000LL;
+    if (const int64_t deadline = clockTools.countdownDeadline()) {
+        untilWake = std::min(untilWake, deadline - esp_timer_get_time());
+    }
+    const time_t reminder = calendar.nextReminder();
+    if (reminder && DeviceClock::utcNow()) {
+        timeval now{};
+        gettimeofday(&now, nullptr);
+        untilWake = std::min(untilWake, (static_cast<int64_t>(reminder) - now.tv_sec) * 1000000 - now.tv_usec);
+    }
+    esp_err_t result = esp_sleep_enable_timer_wakeup(std::max<int64_t>(untilWake, 1000));
     if (result == ESP_OK) {
         detachUsbSerial();
         const int64_t started = esp_timer_get_time();
@@ -1994,6 +2048,15 @@ void showScreen(Screen next, InputSource source)
                       screen == Screen::TileOrder || screen == Screen::ManualClock || screen == Screen::Notifications);
     } else if (next == Screen::Notifications) {
         notifications.open();
+    } else if (next == Screen::Notepad) {
+        notepad.open();
+    } else if (next == Screen::Calendar && screen != Screen::Reminders) {
+        calendar.open();
+    } else if (next == Screen::Clock && screen != Screen::Reminders) {
+        clockTools.open();
+    } else if (next == Screen::Reminders) {
+        remindersBack = screen;
+        calendar.openAlerts();
     } else if (next == Screen::Ntp) {
         ntpMenu.open();
     } else if (next == Screen::ManualClock) {
@@ -2602,7 +2665,20 @@ bool editingText()
            (screen == Screen::Web && webReader.editing()) ||
            (screen == Screen::NetworkDiagnostics && networkDiagnostics.editing()) ||
            (isMeshScreen(screen) && meshMenu.editing()) ||
-           (screen == Screen::Contacts && contactsMenu.editing()) || (screen == Screen::Sms && smsMenu.editing());
+           (screen == Screen::Contacts && contactsMenu.editing()) || (screen == Screen::Sms && smsMenu.editing()) ||
+           (screen == Screen::Notepad && notepad.editing()) || (screen == Screen::Calendar && calendar.editing());
+}
+
+void handleCalendarAction(CalendarApp::Action action, InputSource source)
+{
+    if (action == CalendarApp::Action::Close) showScreen(Screen::Home, source);
+    if (action == CalendarApp::Action::OpenAlerts) showScreen(Screen::Reminders, source);
+}
+
+void handleAlertAction(CalendarApp::AlertAction action, InputSource source)
+{
+    if (action == CalendarApp::AlertAction::Close) showScreen(remindersBack, source);
+    if (action == CalendarApp::AlertAction::DismissCountdown) clockTools.dismissCountdown();
 }
 
 Screen settingsSubpage()
@@ -2668,6 +2744,22 @@ void handleKey(Keypad::Key key, InputSource source)
     }
     if (ch == 'h' && !editingText()) {
         showScreen(Screen::Home, source);
+        return;
+    }
+    if (screen == Screen::Notepad) {
+        if (notepad.handleKey(key, heldShiftKeys != 0)) showScreen(Screen::Home, source);
+        return;
+    }
+    if (screen == Screen::Calendar) {
+        handleCalendarAction(calendar.handleKey(key, heldShiftKeys != 0), source);
+        return;
+    }
+    if (screen == Screen::Reminders) {
+        handleAlertAction(calendar.handleAlertKey(ch, clockTools.countdownAlert()), source);
+        return;
+    }
+    if (screen == Screen::Clock) {
+        if (clockTools.handleKey(key, heldShiftKeys != 0)) showScreen(Screen::Home, source);
         return;
     }
     if (screen == Screen::PowerOff) {
@@ -2828,6 +2920,12 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::Sms, source);
         } else if (ch == 't') {
             showScreen(Screen::Clock, source);
+        } else if (ch == 'n') {
+            showScreen(Screen::Notepad, source);
+        } else if (ch == 'b') {
+            showScreen(Screen::Calendar, source);
+        } else if (ch == 'r') {
+            showScreen(Screen::Reminders, source);
         } else if (ch == 'o') {
             showScreen(Screen::Weather, source);
         } else if (ch == 'l' && keypadReady) {
@@ -2859,7 +2957,7 @@ void handleKey(Keypad::Key key, InputSource source)
         }
         return;
     }
-    if (screen == Screen::About || screen == Screen::Clock || screen == Screen::Weather) {
+    if (screen == Screen::About || screen == Screen::Weather) {
         if (ch == Keypad::Delete) {
             showScreen(Screen::Home, source);
         }
@@ -2904,6 +3002,9 @@ void handleBezelBack()
         handleKey({27, 0, 0}, source);
     } else if (screen == Screen::Calculator) {
         showScreen(Screen::Home, source);
+    } else if (screen == Screen::Notepad || screen == Screen::Calendar ||
+               screen == Screen::Reminders || screen == Screen::Clock) {
+        handleKey({27, 0, 0}, source);
     } else if ((screen == Screen::Ntp || screen == Screen::WeatherPlace || screen == Screen::Web ||
                 screen == Screen::ManualClock || screen == Screen::NetworkDiagnostics ||
                 screen == Screen::SimPin) && editingText()) {
@@ -2943,6 +3044,11 @@ void handleTouch()
         handlePhoneAction(phoneMenu.handleTap(touch.x, touch.y), InputSource::Touch);
         return;
     }
+    if (screen != Screen::Locked && screen != Screen::Reminders && !editingText() &&
+        displayedNotifications[ReminderSlot] && NotificationSlots[ReminderSlot].contains(touch.x, touch.y)) {
+        showScreen(Screen::Reminders, InputSource::Touch);
+        return;
+    }
     if (screen != Screen::Home && HomeButton.contains(touch.x, touch.y)) {
         if (isMessageInbox(screen)) handleInboxBack(InputSource::Touch);
         else showScreen(Screen::Home, InputSource::Touch);
@@ -2958,8 +3064,10 @@ void handleTouch()
         }
         break;
     case Screen::Home: {
-        for (unsigned i = 0; i < displayedNotifications.size(); ++i) {
-            if (!displayedNotifications[i] || !NotificationSlots[i].contains(touch.x, touch.y)) continue;
+        for (unsigned i = 0; i < ReminderSlot; ++i) {
+            auto slot = NotificationSlots[i];
+            slot.height = 35;
+            if (!displayedNotifications[i] || !slot.contains(touch.x, touch.y)) continue;
             showScreen(NotificationScreens[i], InputSource::Touch);
             if (screen == Screen::Phone) phoneMenu.openRecents();
             return;
@@ -3039,8 +3147,19 @@ void handleTouch()
         contactsMenu.handleTap(touch.x, touch.y);
         handleContactSelection(InputSource::Touch);
         break;
-    case Screen::About:
+    case Screen::Notepad:
+        if (notepad.handleTap(touch.x, touch.y)) showScreen(Screen::Home, InputSource::Touch);
+        break;
+    case Screen::Calendar:
+        handleCalendarAction(calendar.handleTap(touch.x, touch.y), InputSource::Touch);
+        break;
+    case Screen::Reminders:
+        handleAlertAction(calendar.handleAlertTap(touch.x, touch.y, clockTools.countdownAlert()), InputSource::Touch);
+        break;
     case Screen::Clock:
+        if (clockTools.handleTap(touch.x, touch.y)) showScreen(Screen::Home, InputSource::Touch);
+        break;
+    case Screen::About:
     case Screen::Weather: break;
     case Screen::Diagnostics:
         if (RefreshButton.contains(touch.x, touch.y)) {
@@ -3104,7 +3223,21 @@ void pollInputs()
     while (powerOffChoice != PowerOffChoice::Shutdown && Serial.available()) {
         const int raw = Serial.read();
         const int ch = tolower(raw);
-        if (screen == Screen::Calculator) {
+        if (screen == Screen::Home && (ch == '[' || ch == ']' || ch == '=' || ch == '!')) {
+            const char shortcut = ch == '[' ? 'n' : ch == ']' ? 'b' : ch == '=' ? 't' : 'r';
+            handleKey({shortcut, 0, 0}, InputSource::Usb);
+        } else if (screen == Screen::Notepad || screen == Screen::Calendar ||
+                   screen == Screen::Reminders || screen == Screen::Clock) {
+            if (ch == 31 || (ch == '?' && !editingText())) {
+                if (screen == Screen::Notepad) notepad.printStatus();
+                else if (screen == Screen::Clock) clockTools.printStatus();
+                else calendar.printStatus();
+            } else if (ch > 0) {
+                if (screen == Screen::Clock && ch == 't') DeviceClock::printStatus();
+                const char key = ch == 127 ? Keypad::Delete : static_cast<char>(editingText() ? raw : ch);
+                handleKey({key, 0, 0}, InputSource::Usb);
+            }
+        } else if (screen == Screen::Calculator) {
             if (ch == '?') {
                 calculator.printStatus();
             } else if (ch > 0) {
@@ -3279,6 +3412,9 @@ void setup()
     settings.begin();
     homeLayout.begin();
     DeviceClock::begin();
+    OrganizerStore::begin();
+    notepad.begin();
+    calendar.begin();
     audio.begin();
     notifications.begin();
     Contacts::begin();
@@ -3337,6 +3473,8 @@ void loop()
         notifications.update(phoneMenu.call() == PhoneMenu::Call::Incoming, phoneMenu.busy() || modemAudioRouted);
     }
     updateModemTime();
+    calendar.update(DeviceClock::utcNow());
+    clockTools.update();
     weatherMenu.update();
     webReader.update();
     networkDiagnostics.update();
@@ -3406,6 +3544,10 @@ void loop()
     if (contactsMenu.takeRedraw() && screen == Screen::Contacts) {
         redraw = true;
     }
+    if (notepad.takeRedraw() && screen == Screen::Notepad) redraw = true;
+    if (calendar.takeRedraw() && (screen == Screen::Calendar || screen == Screen::Reminders)) redraw = true;
+    if (clockTools.takeRedraw() && screen == Screen::Clock) redraw = true;
+    if (clockTools.takeReadoutRedraw() && screen == Screen::Clock) readoutRedraw = true;
     if (screen == Screen::Diagnostics) {
         updateGpsDiagnostics();
     }
