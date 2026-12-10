@@ -9,7 +9,14 @@
 
 namespace {
 constexpr char StorageNamespace[] = "tdeck-ui";
-constexpr char OrderKey[] = "home-order";
+constexpr char OrderKey[] = "home-order-v2";
+constexpr char LegacyOrderKey[] = "home-order";
+constexpr Home::App LegacyDefaultOrder[] = {
+    Home::App::Wifi, Home::App::Settings, Home::App::Diagnostics, Home::App::Radio, Home::App::Recorder,
+    Home::App::Files, Home::App::Calculator, Home::App::Messages, Home::App::Contacts, Home::App::About,
+    Home::App::Web, Home::App::PowerOff, Home::App::Phone, Home::App::Clock, Home::App::Weather,
+    Home::App::Notepad, Home::App::Calendar, Home::App::Gemini,
+};
 constexpr int VisibleRows = 6;
 constexpr int LastPage = Home::AppCount - VisibleRows;
 constexpr Ui::Rect Previous{12, 225, 58, 28};
@@ -29,13 +36,27 @@ Ui::Rect tileRow(int slot)
 void HomeLayout::begin()
 {
     Preferences storage;
-    if (!storage.begin(StorageNamespace, true) || !storage.isKey(OrderKey)) {
+    if (!storage.begin(StorageNamespace, true)) {
         return;
     }
+    const bool legacy = !storage.isKey(OrderKey);
+    const char* key = legacy ? LegacyOrderKey : OrderKey;
+    if (legacy && !storage.isKey(key)) return;
     Home::App stored[32];
-    const size_t size = storage.getBytesLength(OrderKey);
-    if (!size || size > sizeof(stored) || storage.getBytes(OrderKey, stored, sizeof(stored)) != size) {
+    const size_t size = storage.getBytesLength(key);
+    if (!size || size > sizeof(stored) || storage.getBytes(key, stored, sizeof(stored)) != size) {
         return;
+    }
+    const size_t count = size / sizeof(*stored);
+    // Older default layouts are prefixes of this order, apart from the retired SMS tile.
+    // The new key lets users explicitly restore the old sequence as a custom layout.
+    const auto* end = stored + count;
+    if (legacy) {
+        const auto* withoutSms = std::remove(stored, stored + count, static_cast<Home::App>('j'));
+        const size_t legacyCount = withoutSms - stored;
+        if (legacyCount <= sizeof(LegacyDefaultOrder) / sizeof(*LegacyDefaultOrder) &&
+            std::equal(LegacyDefaultOrder, LegacyDefaultOrder + legacyCount, stored)) return;
+        end = withoutSms;
     }
 
     auto next = order_.begin();
@@ -44,9 +65,9 @@ void HomeLayout::begin()
             *next++ = app;
         }
     };
-    for (size_t i = 0; i < size; ++i) {
-        if (std::find(Home::DefaultOrder.begin(), Home::DefaultOrder.end(), stored[i]) != Home::DefaultOrder.end()) {
-            append(stored[i]);
+    for (const auto* app = stored; app != end; ++app) {
+        if (std::find(Home::DefaultOrder.begin(), Home::DefaultOrder.end(), *app) != Home::DefaultOrder.end()) {
+            append(*app);
         }
     }
     // Ignore retired IDs and place apps missing from an older save at the end.

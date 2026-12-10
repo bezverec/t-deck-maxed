@@ -22,9 +22,20 @@ Open **Settings → NTP servers** to edit the primary server and up to three bac
 
 ## Home screen
 
-Home lists **Wi-Fi**, **Settings**, **Diagnostics**, **Internet Radio**, **Recorder**, **Files**, **Calculator**, **Messages**, **Contacts**, **About**, **Web**, **Power off**, **Phone**, **Clock**, **Weather**, **Notepad**, **Calendar**, and **Gemini** three at a time. Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. **Q/P** work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
+The default Home layout groups related apps in pages of three.
 
-Open **Settings → Tile order** to rearrange the Home tiles. Tap a row and use **Up/Down**, or select it with **W/S** and move it with **A/D**. Use **Prev/Next** or **Q/P** to browse the rest of the list. **Save** or **Enter** applies the order and keeps it across restarts. **Default** restores the original order in the editor. Save to apply it, or use **Cancel** or **Del** to discard changes.
+| Page | Tiles in order |
+| --- | --- |
+| 1 | Wi-Fi, Settings, Diagnostics |
+| 2 | Phone, Messages, Contacts |
+| 3 | Clock, Calendar, Notepad |
+| 4 | Web, Gemini, Weather |
+| 5 | Internet Radio, Recorder, Files |
+| 6 | Calculator, About, Power off |
+
+Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. **Q/P** work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
+
+Open **Settings → Tile order** to rearrange the Home tiles. Tap a row and use **Up/Down**, or select it with **W/S** and move it with **A/D**. Use **Prev/Next** or **Q/P** to browse the rest of the list. **Save** or **Enter** applies the order and keeps it across restarts and firmware updates. To apply the grouped layout to a customized launcher, choose **Default**, then **Save**. Use **Cancel** or **Del** to discard changes.
 
 Press **L** on Home to lock the device. The e-paper shows the local clock, date, cached weather, the selected lock mode, and any notification counts. Both lights turn off. Press **U** to unlock and return Home.
 

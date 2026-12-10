@@ -12,9 +12,12 @@ enum class App : uint8_t {
 };
 
 constexpr std::array<App, 18> DefaultOrder{{
-    App::Wifi, App::Settings, App::Diagnostics, App::Radio, App::Recorder,
-    App::Files, App::Calculator, App::Messages, App::Contacts, App::About, App::Web, App::PowerOff, App::Phone, App::Clock,
-    App::Weather, App::Notepad, App::Calendar, App::Gemini,
+    App::Wifi, App::Settings, App::Diagnostics,
+    App::Phone, App::Messages, App::Contacts,
+    App::Clock, App::Calendar, App::Notepad,
+    App::Web, App::Gemini, App::Weather,
+    App::Radio, App::Recorder, App::Files,
+    App::Calculator, App::About, App::PowerOff,
 }};
 constexpr int AppCount = DefaultOrder.size();
 }
