@@ -56,6 +56,8 @@ The device fetches current conditions and the forecast together from Open-Meteo 
 
 On startup, the device tries the saved network first. If it has no profile or cannot connect, it scans for visible networks and orders them by signal strength. Tap **Scan** or press **R** to rescan or choose another network. Tap **Disconnect** or press **Del** to disconnect. Tap **Forget** or press **F** to clear the saved profile.
 
+**Settings → Wi-Fi reconnect** controls background retries to the last saved network. It is on by default and saves when leaving Settings. After losing the connection, the T-Deck searches for the saved network after five seconds, then doubles the wait between attempts up to five minutes. The radio powers down between attempts. Tap **Join saved** or press **J** in the network list to use the saved credentials on demand. A manual disconnect stops the background retries until you connect again.
+
 ## Device settings
 
 Open Settings from Home or press **G** from the Wi-Fi list or IP screen. Tap **Prev/Next** or press **Q/P** to change the whole page. **W/S** moves one row at a time and changes the page when the selection crosses a page boundary. Tap **−/+** or press **A/D** to adjust the display front light and keyboard backlight in 10% steps.

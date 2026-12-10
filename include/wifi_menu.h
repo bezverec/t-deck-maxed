@@ -12,6 +12,7 @@ public:
 
     void begin();
     bool setEnabled(bool enabled);
+    void setAutoReconnect(bool enabled);
     bool suspendForSleep();
     void resumeAfterSleep();
     void startScan(const char* notice = "");
@@ -25,6 +26,7 @@ public:
     bool takeRedraw();
 
 private:
+    enum class Connection { Manual, Saved, Retry };
     struct Network {
         char ssid[33];
         uint8_t bssid[6];
@@ -39,9 +41,12 @@ private:
     void finishScan(int16_t count);
     void selectNetwork();
     void connect();
-    bool startConnection(const char* ssid, const char* password, bool automatic,
+    bool startConnection(const char* ssid, const char* password, Connection connection,
                          int32_t channel = 0, const uint8_t* bssid = nullptr);
-    void abortConnection(const char* notice);
+    bool startSavedConnection(Connection connection);
+    void stopConnection(const char* notice);
+    void resetReconnect();
+    void scheduleReconnect();
     void forgetProfile();
     void handlePasswordKey(Keypad::Key key, bool shifted);
     char passwordCharacter(Keypad::Key key, bool shifted) const;
@@ -63,6 +68,11 @@ private:
     const char* notice_ = "";
     uint32_t started_ = 0;
     int16_t scanResult_ = WIFI_SCAN_FAILED;
-    bool usingSavedProfile_ = false;
+    Connection connection_ = Connection::Manual;
+    bool savedProfile_ = false;
+    bool autoReconnect_ = true;
+    uint32_t retrySince_ = 0;
+    uint32_t retryWait_ = 0;
+    uint32_t nextRetryWait_ = 0;
     bool redraw_ = true;
 };

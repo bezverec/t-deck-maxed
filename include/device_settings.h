@@ -50,7 +50,7 @@ private:
     enum class LightOverride : uint8_t { None, Timed, Held };
     enum Row : uint8_t { DisplayLight, KeyboardLight, Vibrations, VibrationTest, TimeMode, NtpServers,
                          WeatherPlace, LockMode, AudioSettings, MeshSettings, TileOrder, GpsPower, GpsOnLock,
-                         ManualClock, WifiPower, MobileData, Notifications, RowCount };
+                         ManualClock, WifiPower, WifiReconnect, MobileData, Notifications, RowCount };
     struct Values {
         uint8_t display;
         uint8_t keyboard;
@@ -60,6 +60,7 @@ private:
         bool gpsEnabled;
         bool gpsOffWhenLocked;
         bool wifiEnabled;
+        bool wifiAutoReconnect;
         bool mobileDataEnabled;
     };
 

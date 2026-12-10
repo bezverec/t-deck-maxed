@@ -24,6 +24,7 @@ constexpr uint8_t GpsDisabled = 1U << 0;
 constexpr uint8_t GpsOffOnLock = 1U << 1;
 constexpr uint8_t WifiDisabled = 1U << 0;
 constexpr uint8_t MobileDataDisabled = 1U << 1;
+constexpr uint8_t WifiReconnectDisabled = 1U << 2;
 constexpr uint8_t DisplayPwm = 0;
 constexpr uint8_t KeyboardPwm = 1;
 constexpr uint32_t PwmFrequency = 5000;
@@ -76,7 +77,7 @@ void DeviceSettings::begin()
             const auto timeMode = stored[3] < static_cast<uint8_t>(DeviceClock::Mode::Count) ?
                                   static_cast<DeviceClock::Mode>(stored[3]) : DeviceClock::Mode::Auto;
             legacyWeatherPlace_ = stored[4];
-            values_ = {stored[0], stored[1], stored[2] != 0, timeMode, false, true, false, true, true};
+            values_ = {stored[0], stored[1], stored[2] != 0, timeMode, false, true, false, true, true, true};
         }
         values_.powerSaving = storage.isKey(PowerSavingKey) && storage.getBool(PowerSavingKey);
         if (storage.isKey(GpsSettingsKey)) {
@@ -89,7 +90,9 @@ void DeviceSettings::begin()
     values_.gpsEnabled = !(gps & GpsDisabled);
     values_.gpsOffWhenLocked = gps & GpsOffOnLock;
     values_.wifiEnabled = !(network & WifiDisabled);
+    values_.wifiAutoReconnect = !(network & WifiReconnectDisabled);
     values_.mobileDataEnabled = !(network & MobileDataDisabled);
+    wifi_.setAutoReconnect(values_.wifiAutoReconnect);
     Gps::begin(values_.gpsEnabled);
     saved_ = values_;
     DeviceClock::setMode(values_.timeMode);
@@ -167,6 +170,7 @@ bool DeviceSettings::save()
     const bool gpsChanged = values_.gpsEnabled != saved_.gpsEnabled ||
                             values_.gpsOffWhenLocked != saved_.gpsOffWhenLocked;
     const bool networkChanged = values_.wifiEnabled != saved_.wifiEnabled ||
+                                values_.wifiAutoReconnect != saved_.wifiAutoReconnect ||
                                 values_.mobileDataEnabled != saved_.mobileDataEnabled;
     if (!uiChanged && !modeChanged && !gpsChanged && !networkChanged) {
         return true;
@@ -178,6 +182,7 @@ bool DeviceSettings::save()
     const uint8_t gps = (values_.gpsEnabled ? 0 : GpsDisabled) |
                         (values_.gpsOffWhenLocked ? GpsOffOnLock : 0);
     const uint8_t network = (values_.wifiEnabled ? 0 : WifiDisabled) |
+                            (values_.wifiAutoReconnect ? 0 : WifiReconnectDisabled) |
                             (values_.mobileDataEnabled ? 0 : MobileDataDisabled);
     Preferences storage;
     if (!storage.begin(SettingsNamespace) ||
@@ -416,6 +421,11 @@ bool DeviceSettings::handleKey(char key)
         } else {
             notice_ = "Could not turn off Wi-Fi.";
         }
+    } else if (row_ == WifiReconnect) {
+        values_.wifiAutoReconnect = key == 'd' || (key == Keypad::Enter && !values_.wifiAutoReconnect);
+        wifi_.setAutoReconnect(values_.wifiAutoReconnect);
+        notice_ = values_.wifiAutoReconnect ? "Retry the last saved network." : "Background Wi-Fi retries off.";
+        printStatus();
     } else if (row_ == MobileData) {
         values_.mobileDataEnabled = key == 'd' || (key == Keypad::Enter && !values_.mobileDataEnabled);
         notice_ = values_.mobileDataEnabled ? "Mobile data enabled." : "Calls and SMS stay enabled.";
@@ -485,7 +495,8 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
     constexpr int Left = 12;
     const char* labels[] = {"Display light", "Keyboard light", "Vibrations", "Test vibration",
                             "Time mode", "NTP servers", "Weather place", "Lock mode", "Audio", "LoRa",
-                            "Tile order", "GPS", "GPS on lock", "Set date/time", "Wi-Fi", "Mobile data", "Notifications"};
+                            "Tile order", "GPS", "GPS on lock", "Set date/time", "Wi-Fi", "Wi-Fi reconnect",
+                            "Mobile data", "Notifications"};
     const String values[] = {
         String(values_.display) + "%",
         String(values_.keyboard) + "%",
@@ -502,6 +513,7 @@ void DeviceSettings::draw(Adafruit_GFX& display) const
         values_.gpsOffWhenLocked ? "Power off" : "Keep on",
         "Set",
         values_.wifiEnabled ? "On" : "Off",
+        values_.wifiAutoReconnect ? "On" : "Off",
         values_.mobileDataEnabled ? "On" : "Off",
         "Open",
     };
@@ -556,12 +568,13 @@ void DeviceSettings::printStatus() const
 {
     const char* lights = lightOverride_ == LightOverride::Held ? "hold" :
                         lightOverride_ == LightOverride::Timed ? "timed" : "normal";
-    Serial.printf("Settings | Display: %u%% (PWM %lu) | Keyboard: %u%% (PWM %lu) | Vibrations: %s | DRV2605: %s | Lights: %s | Lock mode: %s | GPS: %s | GPS on lock: %s | Wi-Fi: %s | Mobile data: %s\n",
+    Serial.printf("Settings | Display: %u%% (PWM %lu) | Keyboard: %u%% (PWM %lu) | Vibrations: %s | DRV2605: %s | Lights: %s | Lock mode: %s | GPS: %s | GPS on lock: %s | Wi-Fi: %s | Mobile data: %s | Wi-Fi reconnect: %s\n",
                   static_cast<unsigned>(values_.display), static_cast<unsigned long>(ledcRead(DisplayPwm)),
                   static_cast<unsigned>(values_.keyboard), static_cast<unsigned long>(ledcRead(KeyboardPwm)),
                   values_.vibrations ? "On" : "Off",
                   motorReady_ ? "ready" : (values_.vibrations ? "unavailable" : "off"), lights,
                   values_.powerSaving ? "Power saver" : "Normal", values_.gpsEnabled ? "On" : "Off",
                   values_.gpsOffWhenLocked ? "Power off" : "Keep on",
-                  values_.wifiEnabled ? "On" : "Off", values_.mobileDataEnabled ? "On" : "Off");
+                  values_.wifiEnabled ? "On" : "Off", values_.mobileDataEnabled ? "On" : "Off",
+                  values_.wifiAutoReconnect ? "On" : "Off");
 }
