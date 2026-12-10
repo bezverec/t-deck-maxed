@@ -43,6 +43,9 @@ struct Message {
     bool reaction;
     bool unread;
     char text[MeshPacket::MaxFrame + 1];
+    uint32_t packetId;
+    uint32_t peer;
+    uint8_t slot;
 };
 
 void beginIdentity();
@@ -64,6 +67,11 @@ void markRead(unsigned offset);
 void flushInbox(bool force = false);
 uint32_t revision();
 const Message* message(unsigned offset);
+unsigned sentMessageCount();
+const Message* sentMessage(unsigned offset);
+unsigned reactionGlyphs(const Message& message, uint32_t* glyphs, unsigned capacity);
+bool canReact(const Message& message);
+const char* queueReaction(const Message& message, const char* text);
 void senderName(uint32_t from, char* text, size_t length);
 unsigned peerCount();
 uint32_t peerNode(unsigned index);

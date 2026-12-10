@@ -160,7 +160,11 @@ Open **Messages** from Home or press **K**. The **SMS** and **LoRa** cards each 
 
 ## LoRa messages
 
-Open **Messages → LoRa** to read Meshtastic text received over the SX1262. Use **W/S** or **Q/P** to browse the last 12 received messages. The inbox and read status are saved in internal flash and restored after a restart. The newest public message is also shown on the Normal lock screen if **Lock preview** is enabled. Common emoji appear as monochrome icons, and received reactions are labeled **Reaction**. In the composer, tap **Emoji** or press **Sym**, then choose an icon by touch or with **A/D** and **Enter**. Received Czech characters are shown without accents on the built-in font. [Meshtastic message format](https://github.com/meshtastic/protobufs/blob/master/meshtastic/mesh.proto)
+Open **Messages → LoRa** to read Meshtastic text received over the SX1262. Use **W/S** or **Q/P** to browse the last 12 received messages. The inbox and read status are saved in internal flash and restored after a restart. The newest public message is also shown on the Normal lock screen if **Lock preview** is enabled. Received Czech characters are shown without accents on the built-in font.
+
+The composer has 24 monochrome emoji. Open **Emoji** or press **Sym**, use **Q/P** to change pages, and tap an icon or choose it with **A/D** and **Enter**. On a received public message or an encrypted direct message, choose **React** or press **R**, select an emoji and confirm **Send reaction**. The tapback travels on the message's channel or encrypted direct conversation. It follows the same transmit setting and airtime limits as a text message.
+
+Reactions appear below their original messages and do not increase the unread count. **V Sent** opens the last six outgoing texts so you can also see reactions to messages you sent. The Sent view and reactions are kept for the current session. [Meshtastic Tapbacks](https://meshtastic.org/docs/software/apple/user/messages/#tapback-reactions)
 
 The default public profile is **EU_868**, **MediumFast**, **869.525 MHz** (automatic slot or explicit slot 1), with the standard public key `AQ==`. Additional presets are **ShortFast**, **ShortSlow**, **MediumSlow**, **LongFast**, **LongMod**, and **LongSlow**. **Frequency slot** supports **Auto** and the valid numbered slots for the selected preset. Match both the preset and frequency slot to the other node. [Meshtastic radio settings](https://meshtastic.org/docs/overview/radio-settings/) · [Channel settings](https://meshtastic.org/docs/configuration/radio/channels/)
 
@@ -269,4 +273,5 @@ Connect the device over USB-C and attach the battery for the modem check. If upl
    - Snake. Build our own grid-based game for the thumb keyboard, with a paced mode and redraws limited to the changed cells where possible.
    - Falling blocks (Tetris-inspired). Build our own puzzle game with an original set of pieces and scoring. Try a turn-based mode where each move or rotation also advances the fall by one row.
 7. LoRa and cellular. Public Meshtastic messages are available on the SX1262. Test A7682E registration, SMS, calls, and data with a SIM.
+   - Verify emoji reactions and their delivery with a second Meshtastic node. Add a private secondary channel with its own shared key, then extend per-channel settings and link diagnostics.
    - Phone. Use the local contacts to show the caller's name. Add calling by contact or number and verify answer, decline, and hang-up.

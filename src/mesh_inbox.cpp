@@ -8,7 +8,8 @@
 namespace {
 constexpr char Storage[] = "tdeck-mesh";
 constexpr char KeyFormat[] = "lr-msg-%02u";
-constexpr uint8_t Version = 1;
+constexpr uint8_t LegacyVersion = 1;
+constexpr uint8_t Version = 2;
 constexpr uint8_t Direct = 1U << 0;
 constexpr uint8_t Encrypted = 1U << 1;
 constexpr uint8_t Reaction = 1U << 2;
@@ -26,7 +27,8 @@ struct Record {
 };
 static_assert(sizeof(Record) == 16, "LoRa inbox record layout");
 constexpr size_t HeaderSize = 1 + sizeof(Record);
-constexpr size_t MaxRecordSize = HeaderSize + sizeof(MeshRadio::Message::text);
+constexpr size_t TextStart = HeaderSize + 1;
+constexpr size_t MaxRecordSize = TextStart + sizeof(MeshRadio::Message::text);
 }
 
 namespace MeshRadio {
@@ -47,9 +49,14 @@ bool Inbox::load()
         snprintf(key, sizeof(key), KeyFormat, slot);
         if (!prefs.isKey(key)) continue;
         const size_t size = prefs.getBytesLength(key);
-        if (size <= HeaderSize || size > sizeof(data) ||
-            prefs.getBytes(key, data, sizeof(data)) != size || data[0] != Version ||
-            memchr(data + HeaderSize, 0, size - HeaderSize) != data + size - 1) {
+        if (size <= HeaderSize || size > sizeof(data) || prefs.getBytes(key, data, sizeof(data)) != size ||
+            (data[0] != Version && data[0] != LegacyVersion)) {
+            complete = false;
+            continue;
+        }
+        const size_t textStart = data[0] == Version ? TextStart : HeaderSize;
+        if (size <= textStart || size - textStart > sizeof(Message::text) ||
+            memchr(data + textStart, 0, size - textStart) != data + size - 1) {
             complete = false;
             continue;
         }
@@ -62,7 +69,7 @@ bool Inbox::load()
 
         auto& entry = entries_[count_++];
         auto& item = entry.message;
-        entry.packetId = record.packetId;
+        item.packetId = record.packetId;
         entry.sequence = record.sequence;
         entry.slot = slot;
         usedSlots_ |= 1U << slot;
@@ -70,10 +77,12 @@ bool Inbox::load()
         item.rssi = record.rssi;
         item.preset = static_cast<Preset>(record.preset);
         item.direct = record.flags & Direct;
+        item.peer = item.direct ? item.from : MeshPacket::Broadcast;
         item.encrypted = record.flags & Encrypted;
         item.reaction = record.flags & Reaction;
         item.unread = record.flags & Unread;
-        memcpy(item.text, data + HeaderSize, size - HeaderSize);
+        item.slot = data[0] == Version ? data[HeaderSize] : 0;
+        memcpy(item.text, data + textStart, size - textStart);
     }
 
     // Store each slot independently so marking one message read rewrites only that record.
@@ -97,14 +106,15 @@ bool Inbox::save()
         const auto& item = entry.message;
         const uint8_t flags = (item.direct ? Direct : 0) | (item.encrypted ? Encrypted : 0) |
                               (item.reaction ? Reaction : 0) | (item.unread ? Unread : 0);
-        const Record record{entry.sequence, item.from, entry.packetId, item.rssi,
+        const Record record{entry.sequence, item.from, item.packetId, item.rssi,
                             static_cast<uint8_t>(item.preset), flags};
         memcpy(data + 1, &record, sizeof(record));
+        data[HeaderSize] = item.slot;
         const size_t length = strlen(item.text) + 1;
-        memcpy(data + HeaderSize, item.text, length);
+        memcpy(data + TextStart, item.text, length);
         char key[12];
         snprintf(key, sizeof(key), KeyFormat, static_cast<unsigned>(entry.slot));
-        if (prefs.putBytes(key, data, HeaderSize + length) != HeaderSize + length) return false;
+        if (prefs.putBytes(key, data, TextStart + length) != TextStart + length) return false;
         entry.dirty = false;
     }
     return true;
@@ -126,7 +136,7 @@ bool Inbox::contains(uint32_t from, uint32_t packetId) const
     if (!packetId) return false;
     for (unsigned i = 0; i < count_; ++i) {
         const auto& entry = entries_[index(i)];
-        if (entry.packetId == packetId && entry.message.from == from) return true;
+        if (entry.message.packetId == packetId && entry.message.from == from) return true;
     }
     return false;
 }
@@ -143,7 +153,8 @@ void Inbox::add(const Message& item, uint32_t packetId)
         usedSlots_ |= 1U << slot;
         ++count_;
     }
-    entry = {item, packetId, ++lastSequence_, static_cast<uint8_t>(slot), true};
+    entry = {item, ++lastSequence_, static_cast<uint8_t>(slot), true};
+    entry.message.packetId = packetId;
     dirty_ = true;
 }
 
@@ -167,5 +178,33 @@ unsigned Inbox::unreadCount() const
 const Message* Inbox::message(unsigned offset) const
 {
     return offset < count_ ? &entries_[index(offset)].message : nullptr;
+}
+
+bool Reactions::add(const Message& packet, uint32_t replyId, uint32_t glyph)
+{
+    if (!packet.packetId || !replyId || !glyph) return false;
+    for (const auto& entry : entries_) {
+        if (entry.id == packet.packetId && entry.from == packet.from) return false;
+    }
+    entries_[next_] = {packet.packetId, packet.from, replyId, packet.peer, glyph,
+                       packet.preset, packet.slot, packet.direct, packet.encrypted};
+    next_ = (next_ + 1) % Capacity;
+    return true;
+}
+
+unsigned Reactions::glyphs(const Message& message, uint32_t* output, unsigned capacity) const
+{
+    if (!message.packetId || message.reaction) return 0;
+    unsigned count = 0;
+    for (unsigned offset = 0; offset < Capacity; ++offset) {
+        const auto& entry = entries_[(next_ + Capacity - 1 - offset) % Capacity];
+        if (entry.replyId != message.packetId || entry.preset != message.preset ||
+            (entry.slot != message.slot && (message.slot || slotCount(message.preset) != 1)) ||
+            entry.direct != message.direct || entry.encrypted != message.encrypted ||
+            (entry.direct && entry.peer != message.peer)) continue;
+        if (count < capacity) output[count] = entry.glyph;
+        ++count;
+    }
+    return count;
 }
 }

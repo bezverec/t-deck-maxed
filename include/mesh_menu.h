@@ -18,7 +18,7 @@ public:
     bool takeRedraw();
 
 private:
-    enum class Editor : uint8_t { None, Name, ShortName, Message };
+    enum class Editor : uint8_t { None, Name, ShortName, Message, Reaction };
     enum Row : uint8_t { Enabled, Preset, Name, ShortName, Transmit, Hops, SendGap, Announce,
                          Power, Boost, Preview, Antenna, MqttFilter, FrequencySlot, PublicRelay, RadioDetails, RowCount };
     void select(int row);
@@ -28,7 +28,12 @@ private:
     void selectPeer(int offset);
     void composeDirect();
     void finishEditor();
+    void startReaction();
+    void cancelPicker();
     void insertEmoji(unsigned index);
+    const MeshRadio::Message* visibleMessage() const;
+    unsigned visibleCount() const;
+    void drawEmojiPicker(Adafruit_GFX& display) const;
     void drawEditor(Adafruit_GFX& display) const;
     void drawSettings(Adafruit_GFX& display) const;
     void drawDetails(Adafruit_GFX& display) const;
@@ -44,7 +49,9 @@ private:
     bool choosingPeer_ = false;
     bool symbols_ = false;
     bool emojiPicker_ = false;
+    bool sentView_ = false;
     unsigned emojiSelection_ = 0;
+    MeshRadio::Message reactionTarget_{};
     int row_ = 0;
     int first_ = 0;
     unsigned selected_ = 0;

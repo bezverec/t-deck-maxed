@@ -30,6 +30,7 @@ struct Received {
     Type type;
     bool wantResponse;
     uint32_t requestId;
+    uint32_t replyId;
     bool reaction;
     uint8_t routingError;
     bool hasAckProof;
@@ -46,9 +47,9 @@ bool readHeader(const uint8_t* frame, size_t length, Header& header);
 bool decode(const uint8_t* frame, size_t length, const Header& header, const char* channel,
             uint32_t localNode, Received& packet, const MeshCrypto::Key* directKey = nullptr);
 size_t encodeText(uint8_t* frame, const char* channel, uint32_t from, uint32_t id,
-                  uint8_t hops, const char* text);
+                  uint8_t hops, const char* text, uint32_t reactionTo = 0);
 size_t encodeDirect(uint8_t* frame, uint32_t from, uint32_t to, uint32_t id, uint8_t hops,
-                    const char* text, const MeshCrypto::Key& key, uint32_t extraNonce);
+                    const char* text, const MeshCrypto::Key& key, uint32_t extraNonce, uint32_t reactionTo = 0);
 size_t encodeNodeInfo(uint8_t* frame, const char* channel, uint32_t from, uint32_t id,
                       uint8_t hops, const char* name, const char* shortName, const MeshCrypto::Key* publicKey,
                       uint32_t to = Broadcast, uint32_t requestId = 0);

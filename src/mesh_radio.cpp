@@ -13,6 +13,7 @@
 #include "board_io.h"
 #include "board_pins.h"
 #include "mesh_inbox.h"
+#include "mesh_text.h"
 
 namespace MeshRadio {
 namespace {
@@ -84,6 +85,13 @@ struct DirectSend {
 DirectSend directSend{};
 
 Inbox inbox;
+Reactions reactions;
+constexpr unsigned SentCapacity = 6;
+Message sentMessages[SentCapacity]{};
+unsigned sentNext = 0;
+unsigned sentCount = 0;
+Message queuedMessage{};
+uint32_t queuedReactionTo = 0;
 struct Sender {
     uint32_t id;
     char name[MeshPacket::MaxName + 1];
@@ -133,6 +141,7 @@ void changeNotice(const char* text)
 
 void cancelTransmission()
 {
+    queuedMessage.packetId = 0;
     for (auto& ack : ackQueue) ack = {};
     if (directSend.id) {
         directSend = {};
@@ -301,8 +310,19 @@ void rememberMessage(const MeshPacket::Header& header, const MeshPacket::Receive
     incoming.rssi = rssi;
     incoming.preset = config.preset;
     incoming.direct = header.to == localNode;
+    incoming.peer = incoming.direct ? header.from : MeshPacket::Broadcast;
     incoming.encrypted = header.encryptedDirect();
     incoming.reaction = packet.reaction;
+    incoming.packetId = header.id;
+    incoming.slot = profile(config.preset, config.frequencySlot).slot;
+    if (packet.reaction && packet.replyId) {
+        const char* text = packet.text;
+        if (reactions.add(incoming, packet.replyId, MeshText::next(text))) {
+            ++changes;
+            Serial.println("Mesh | Reaction received");
+        }
+        return;
+    }
     incoming.unread = !packet.reaction;
     if (incoming.unread) ++receivedTexts;
     strlcpy(incoming.text, packet.text, sizeof(incoming.text));
@@ -312,6 +332,36 @@ void rememberMessage(const MeshPacket::Header& header, const MeshPacket::Receive
     Serial.printf("Mesh | %s received | %s | RSSI %d dBm | Inbox %u\n",
                   incoming.encrypted ? "Encrypted DM" : incoming.direct ? "Channel DM" : "Text",
                   channelName(incoming.preset), rssi, inbox.size());
+}
+
+void stageMessage(uint32_t packetId, uint32_t peer, const char* text, uint32_t reactionTo)
+{
+    queuedMessage = {};
+    queuedMessage.from = localNode;
+    queuedMessage.packetId = packetId;
+    queuedMessage.peer = peer;
+    queuedMessage.direct = peer != MeshPacket::Broadcast;
+    queuedMessage.encrypted = queuedMessage.direct;
+    queuedMessage.preset = config.preset;
+    queuedMessage.slot = profile(config.preset, config.frequencySlot).slot;
+    strlcpy(queuedMessage.text, text, sizeof(queuedMessage.text));
+    queuedReactionTo = reactionTo;
+}
+
+void recordSentMessage()
+{
+    if (!queuedMessage.packetId) return;
+    if (queuedReactionTo) {
+        const char* text = queuedMessage.text;
+        reactions.add(queuedMessage, queuedReactionTo, MeshText::next(text));
+        Serial.println("Mesh | Reaction transmitted");
+    } else {
+        sentMessages[sentNext] = queuedMessage;
+        sentNext = (sentNext + 1) % SentCapacity;
+        if (sentCount < SentCapacity) ++sentCount;
+    }
+    queuedMessage.packetId = 0;
+    ++changes;
 }
 
 const char* cannotQueue()
@@ -343,6 +393,7 @@ const char* queue(size_t length, Transmission kind = Transmission::User)
         return "Cannot encode packet";
     }
     pendingLength = length;
+    queuedMessage.packetId = 0;
     txKind = kind;
     attempts = 0;
     nextTx = millis() + 100 + esp_random() % 451;
@@ -354,6 +405,7 @@ const char* queue(size_t length, Transmission kind = Transmission::User)
 
 void sendFailed(const char* status)
 {
+    queuedMessage.packetId = 0;
     if (userTransmission()) changeNotice(status);
     if (txKind == Transmission::Direct) directSend = {};
     if (txKind == Transmission::Ack) ++ackSkipped;
@@ -732,6 +784,7 @@ void poll()
         transmitting = false;
         if ((flags & RADIOLIB_SX126X_IRQ_TX_DONE) && result == RADIOLIB_ERR_NONE) {
             ++sent;
+            recordSentMessage();
             if (txKind == Transmission::Ack) {
                 ++ackSent;
                 Serial.println("Mesh | ACK sent");
@@ -886,6 +939,29 @@ const Message* message(unsigned offset)
     return inbox.message(offset);
 }
 
+unsigned sentMessageCount()
+{
+    return sentCount;
+}
+
+const Message* sentMessage(unsigned offset)
+{
+    return offset < sentCount ? &sentMessages[(sentNext + SentCapacity - 1 - offset) % SentCapacity] : nullptr;
+}
+
+unsigned reactionGlyphs(const Message& message, uint32_t* glyphs, unsigned capacity)
+{
+    return reactions.glyphs(message, glyphs, capacity);
+}
+
+bool canReact(const Message& message)
+{
+    return message.packetId && !message.reaction && message.from != localNode && message.preset == config.preset &&
+           (message.slot ? message.slot == profile(config.preset, config.frequencySlot).slot :
+                           slotCount(config.preset) == 1) &&
+           (!message.direct || message.encrypted);
+}
+
 void senderName(uint32_t from, char* text, size_t length)
 {
     for (const auto& sender : senders) {
@@ -932,13 +1008,22 @@ bool peerPublicKey(uint32_t node, MeshCrypto::Key& key)
     return true;
 }
 
-const char* queueText(const char* text)
+static const char* queueTextPacket(const char* text, uint32_t reactionTo)
 {
     if (const char* reason = cannotQueue()) {
         return reason;
     }
-    return queue(MeshPacket::encodeText(pending, channelName(config.preset), localNode, esp_random(),
-                                        config.hops, text));
+    const uint32_t id = esp_random();
+    if (!id) return "Retry sending";
+    const auto* reason = queue(MeshPacket::encodeText(pending, channelName(config.preset), localNode, id,
+                                                     config.hops, text, reactionTo));
+    if (!reason) stageMessage(id, MeshPacket::Broadcast, text, reactionTo);
+    return reason;
+}
+
+const char* queueText(const char* text)
+{
+    return queueTextPacket(text, 0);
 }
 
 const char* queueNodeInfo()
@@ -946,7 +1031,8 @@ const char* queueNodeInfo()
     return queueNodeInfoTo(MeshPacket::Broadcast, 0, config.hops);
 }
 
-const char* queueDirect(uint32_t to, const MeshCrypto::Key& expectedKey, const char* text)
+static const char* queueDirectPacket(uint32_t to, const MeshCrypto::Key& expectedKey, const char* text,
+                                     uint32_t reactionTo)
 {
     if (const char* reason = cannotQueue()) {
         return reason;
@@ -970,9 +1056,28 @@ const char* queueDirect(uint32_t to, const MeshCrypto::Key& expectedKey, const c
         return "Retry sending";
     }
     const auto* reason = queue(MeshPacket::encodeDirect(pending, localNode, to, packetRandom[0], config.hops, text,
-                                                         *shared, packetRandom[1]), Transmission::Direct);
-    if (!reason) directSend = {to, packetRandom[0], 0};
+                                                       *shared, packetRandom[1], reactionTo), Transmission::Direct);
+    if (!reason) {
+        directSend = {to, packetRandom[0], 0};
+        stageMessage(packetRandom[0], to, text, reactionTo);
+    }
     return reason;
+}
+
+const char* queueDirect(uint32_t to, const MeshCrypto::Key& expectedKey, const char* text)
+{
+    return queueDirectPacket(to, expectedKey, text, 0);
+}
+
+const char* queueReaction(const Message& message, const char* text)
+{
+    if (!canReact(message)) return "Reaction unavailable for message";
+    if (message.direct) {
+        MeshCrypto::Key key;
+        if (!peerPublicKey(message.peer, key)) return "Peer key unavailable";
+        return queueDirectPacket(message.peer, key, text, message.packetId);
+    }
+    return queueTextPacket(text, message.packetId);
 }
 
 const char* sendStatus()

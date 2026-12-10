@@ -19,7 +19,6 @@ public:
 private:
     struct Entry {
         Message message;
-        uint32_t packetId;
         uint32_t sequence;
         uint8_t slot;
         bool dirty;
@@ -37,5 +36,27 @@ private:
     bool dirty_ = false;
     bool writeFailed_ = false;
     uint32_t lastWrite_ = 0;
+};
+
+class Reactions {
+public:
+    bool add(const Message& packet, uint32_t replyId, uint32_t glyph);
+    unsigned glyphs(const Message& message, uint32_t* output, unsigned capacity) const;
+
+private:
+    struct Entry {
+        uint32_t id;
+        uint32_t from;
+        uint32_t replyId;
+        uint32_t peer;
+        uint32_t glyph;
+        Preset preset;
+        uint8_t slot;
+        bool direct;
+        bool encrypted;
+    };
+    static constexpr unsigned Capacity = 24;
+    Entry entries_[Capacity]{};
+    unsigned next_ = 0;
 };
 }

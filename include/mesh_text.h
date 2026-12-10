@@ -8,8 +8,9 @@ struct Emoji {
     uint32_t code;
     const char* utf8;
     uint8_t rows[7];
+    const char* label;
 };
-constexpr size_t EmojiCount = 8;
+constexpr size_t EmojiCount = 24;
 extern const Emoji Emojis[EmojiCount];
 
 uint32_t next(const char*& text);

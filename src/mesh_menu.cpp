@@ -16,6 +16,14 @@ constexpr Ui::Rect Back{12, 251, 99, 32};
 constexpr Ui::Rect Accept{129, 251, 99, 32};
 constexpr Ui::Rect SettingsBack{80, 237, 80, 31};
 constexpr Ui::Rect EmojiButton{162, 214, 66, 27};
+constexpr Ui::Rect EmojiPrevious{12, 201, 60, 30};
+constexpr Ui::Rect EmojiNext{168, 201, 60, 30};
+constexpr Ui::Rect NewerMessage{12, 210, 68, 30};
+constexpr Ui::Rect ReactButton{86, 210, 68, 30};
+constexpr Ui::Rect OlderMessage{160, 210, 68, 30};
+constexpr Ui::Rect SentToggle{166, 42, 62, 22};
+constexpr unsigned EmojiColumns = 4;
+constexpr unsigned EmojiPageSize = EmojiColumns * 2;
 constexpr int VisiblePeers = 5;
 
 Ui::Rect peerRow(int slot)
@@ -46,7 +54,8 @@ void line(Adafruit_GFX& display, int x, int y, const char* text, size_t maxChars
 
 Ui::Rect emojiChoice(unsigned index)
 {
-    return {12 + static_cast<int>(index) * 27, 212, 24, 28};
+    return {12 + static_cast<int>(index % EmojiColumns) * 55,
+            85 + static_cast<int>(index / EmojiColumns) * 49, 51, 44};
 }
 
 void drawEmoji(Adafruit_GFX& display, const MeshText::Emoji& emoji, int x, int y, int scale = 1)
@@ -136,6 +145,7 @@ void MeshMenu::open(bool settings)
     changed_ = false;
     details_ = false;
     emojiPicker_ = false;
+    sentView_ = false;
     choosingPeer_ = false;
     row_ = first_ = 0;
     selected_ = 0;
@@ -220,6 +230,12 @@ void MeshMenu::insertEmoji(unsigned index)
 {
     if (index >= MeshText::EmojiCount) return;
     const char* emoji = MeshText::Emojis[index].utf8;
+    if (editor_ == Editor::Reaction) {
+        notice_ = MeshRadio::queueReaction(reactionTarget_, emoji);
+        if (!notice_) cancelPicker();
+        redraw_ = true;
+        return;
+    }
     const size_t length = strlen(text_);
     if (length + strlen(emoji) > MeshPacket::MaxText) {
         notice_ = "Message is full";
@@ -229,6 +245,39 @@ void MeshMenu::insertEmoji(unsigned index)
     }
     emojiPicker_ = false;
     redraw_ = true;
+}
+
+const MeshRadio::Message* MeshMenu::visibleMessage() const
+{
+    return sentView_ ? MeshRadio::sentMessage(selected_) : MeshRadio::message(selected_);
+}
+
+unsigned MeshMenu::visibleCount() const
+{
+    return sentView_ ? MeshRadio::sentMessageCount() : MeshRadio::messageCount();
+}
+
+void MeshMenu::startReaction()
+{
+    const auto* item = visibleMessage();
+    if (sentView_ || !item || !MeshRadio::canReact(*item)) {
+        notice_ = "Reaction unavailable for message";
+    } else {
+        reactionTarget_ = *item;
+        openEditor(Editor::Reaction, "");
+        emojiSelection_ = 0;
+        emojiPicker_ = true;
+    }
+    redraw_ = true;
+}
+
+void MeshMenu::cancelPicker()
+{
+    emojiPicker_ = false;
+    if (editor_ == Editor::Reaction) {
+        editor_ = Editor::None;
+        notice_ = "";
+    }
 }
 
 void MeshMenu::openPeers()
@@ -324,9 +373,14 @@ bool MeshMenu::handleKey(Keypad::Key key, bool shifted)
     if (editing()) {
         if (emojiPicker_) {
             if (ch == Keypad::Enter) insertEmoji(emojiSelection_);
-            else if (ch == Keypad::Delete || ch == Keypad::Sym) emojiPicker_ = false;
-            else if (ch == 'a' || ch == 'd') {
-                emojiSelection_ = (emojiSelection_ + MeshText::EmojiCount + (ch == 'a' ? -1 : 1)) % MeshText::EmojiCount;
+            else if (ch == Keypad::Delete || ch == Keypad::Sym) cancelPicker();
+            else if (ch == 'a' || ch == 'd' || ch == 'w' || ch == 's' || ch == 'q' || ch == 'p') {
+                const int step = ch == 'a' ? -1 : ch == 'd' ? 1 :
+                                 ch == 'w' ? -static_cast<int>(EmojiColumns) :
+                                 ch == 's' ? static_cast<int>(EmojiColumns) :
+                                 ch == 'q' ? -static_cast<int>(EmojiPageSize) : static_cast<int>(EmojiPageSize);
+                const int count = MeshText::EmojiCount;
+                emojiSelection_ = (static_cast<int>(emojiSelection_) + count + step) % count;
             }
             redraw_ = true;
             return false;
@@ -381,8 +435,15 @@ bool MeshMenu::handleKey(Keypad::Key key, bool shifted)
     } else if (ch == 'i') {
         notice_ = MeshRadio::queueNodeInfo();
         redraw_ = true;
+    } else if (ch == 'r') {
+        startReaction();
+    } else if (ch == 'v') {
+        sentView_ = !sentView_;
+        selected_ = 0;
+        notice_ = "";
+        redraw_ = true;
     } else if (ch == 'w' || ch == 's' || ch == 'q' || ch == 'p') {
-        const int oldest = max(0, static_cast<int>(MeshRadio::messageCount()) - 1);
+        const int oldest = max(0, static_cast<int>(visibleCount()) - 1);
         selected_ = constrain(static_cast<int>(selected_) + (ch == 's' || ch == 'p' ? 1 : -1), 0, oldest);
         redraw_ = true;
     }
@@ -417,12 +478,16 @@ bool MeshMenu::handleTap(int x, int y)
     }
     if (editing()) {
         if (emojiPicker_) {
-            if (Back.contains(x, y)) emojiPicker_ = false;
+            if (Back.contains(x, y)) cancelPicker();
             else if (Accept.contains(x, y)) insertEmoji(emojiSelection_);
-            else {
-                for (unsigned index = 0; index < MeshText::EmojiCount; ++index) {
-                    if (emojiChoice(index).contains(x, y)) {
-                        insertEmoji(index);
+            else if (EmojiPrevious.contains(x, y) || EmojiNext.contains(x, y)) {
+                handleKey({EmojiPrevious.contains(x, y) ? 'q' : 'p', 0, 0}, false);
+            } else {
+                const unsigned first = emojiSelection_ / EmojiPageSize * EmojiPageSize;
+                for (unsigned index = first; index < first + EmojiPageSize && index < MeshText::EmojiCount; ++index) {
+                    if (emojiChoice(index - first).contains(x, y)) {
+                        if (editor_ == Editor::Reaction) emojiSelection_ = index;
+                        else insertEmoji(index);
                         break;
                     }
                 }
@@ -462,16 +527,56 @@ bool MeshMenu::handleTap(int x, int y)
     } else if (AnnounceName.contains(x, y)) {
         notice_ = MeshRadio::queueNodeInfo();
         redraw_ = true;
-    } else if (Ui::Rect{12, 210, 98, 30}.contains(x, y)) {
+    } else if (SentToggle.contains(x, y)) {
+        handleKey({'v', 0, 0}, false);
+    } else if (ReactButton.contains(x, y)) {
+        startReaction();
+    } else if (NewerMessage.contains(x, y)) {
         handleKey({'w', 'w', 'w'}, false);
-    } else if (Ui::Rect{130, 210, 98, 30}.contains(x, y)) {
+    } else if (OlderMessage.contains(x, y)) {
         handleKey({'s', 's', 's'}, false);
     }
     return false;
 }
 
+void MeshMenu::drawEmojiPicker(Adafruit_GFX& display) const
+{
+    const bool reacting = editor_ == Editor::Reaction;
+    line(display, 12, 47, reacting ? "React to message" : "Choose an emoji");
+    if (reacting) {
+        char name[MeshPacket::MaxName + 1];
+        MeshRadio::senderName(reactionTarget_.from, name, sizeof(name));
+        line(display, 12, 63, name);
+    }
+    const unsigned first = emojiSelection_ / EmojiPageSize * EmojiPageSize;
+    for (unsigned index = first; index < first + EmojiPageSize && index < MeshText::EmojiCount; ++index) {
+        const auto cell = emojiChoice(index - first);
+        const auto& emoji = MeshText::Emojis[index];
+        display.drawRect(cell.x, cell.y, cell.width, cell.height, GxEPD_BLACK);
+        if (index == emojiSelection_) {
+            display.drawRect(cell.x + 2, cell.y + 2, cell.width - 4, cell.height - 4, GxEPD_BLACK);
+        }
+        drawEmoji(display, emoji, cell.x + (cell.width - 21) / 2, cell.y + 7, 3);
+        line(display, cell.x + (cell.width - static_cast<int>(strlen(emoji.label)) * 6) / 2,
+             cell.y + 31, emoji.label);
+    }
+    Ui::button(display, EmojiPrevious, "Q Prev");
+    Ui::button(display, EmojiNext, "P Next");
+    display.setCursor(106, 213);
+    display.printf("%u/%u", first / EmojiPageSize + 1,
+                   static_cast<unsigned>((MeshText::EmojiCount + EmojiPageSize - 1) / EmojiPageSize));
+    Ui::button(display, Back, "Back");
+    Ui::button(display, Accept, reacting ? "Send reaction" : "Insert emoji");
+    if (notice_ && notice_[0]) line(display, 12, 289, notice_);
+    line(display, 12, 305, "A/D Choose    Q/P Page");
+}
+
 void MeshMenu::drawEditor(Adafruit_GFX& display) const
 {
+    if (emojiPicker_) {
+        drawEmojiPicker(display);
+        return;
+    }
     const bool composing = editor_ == Editor::Message;
     if (composing && recipient_ != MeshPacket::Broadcast) {
         char name[MeshPacket::MaxName + 1];
@@ -484,18 +589,6 @@ void MeshMenu::drawEditor(Adafruit_GFX& display) const
     }
     display.drawRoundRect(12, 75, 216, 132, 4, GxEPD_BLACK);
     lines(display, 19, 88, text_, 33, 7, 15);
-    if (emojiPicker_) {
-        for (unsigned index = 0; index < MeshText::EmojiCount; ++index) {
-            const auto cell = emojiChoice(index);
-            display.drawRect(cell.x, cell.y, cell.width, cell.height, GxEPD_BLACK);
-            if (index == emojiSelection_) display.drawRect(cell.x + 2, cell.y + 2, cell.width - 4, cell.height - 4, GxEPD_BLACK);
-            drawEmoji(display, MeshText::Emojis[index], cell.x + 5, cell.y + 7, 2);
-        }
-        Ui::button(display, Back, "Back");
-        Ui::button(display, Accept, "Insert emoji");
-        line(display, 12, 305, "A/D Choose    Enter Insert");
-        return;
-    }
     line(display, 12, 223, symbols_ ? "Symbols mode" : "Type on keyboard");
     if (composing) Ui::button(display, EmojiButton, "Sym Emoji");
     Ui::button(display, Back, "Cancel");
@@ -550,27 +643,51 @@ void MeshMenu::drawSettings(Adafruit_GFX& display) const
 
 void MeshMenu::drawInbox(Adafruit_GFX& display) const
 {
-    display.setCursor(12, 48);
-    display.printf("%s | %s", MeshRadio::channelName(MeshRadio::settings().preset), MeshRadio::status());
-    display.drawRoundRect(12, 70, 216, 126, 4, GxEPD_BLACK);
-    if (const auto* item = MeshRadio::message(selected_)) {
+    char heading[26];
+    snprintf(heading, sizeof(heading), "%s | %s", MeshRadio::channelName(MeshRadio::settings().preset), MeshRadio::status());
+    line(display, 12, 48, heading);
+    Ui::button(display, SentToggle, sentView_ ? "V Inbox" : "V Sent");
+    display.drawRoundRect(12, 70, 216, 136, 4, GxEPD_BLACK);
+    if (const auto* item = visibleMessage()) {
         char sender[MeshPacket::MaxName + 1];
-        MeshRadio::senderName(item->from, sender, sizeof(sender));
-        line(display, 19, 81, sender, 33);
+        if (sentView_ && !item->direct) {
+            line(display, 19, 81, "Sent to public channel");
+        } else {
+            MeshRadio::senderName(sentView_ ? item->peer : item->from, sender, sizeof(sender));
+            display.setCursor(19, 81);
+            display.printf("%s%.29s", sentView_ ? "To: " : "", sender);
+        }
         display.setCursor(19, 94);
         const char* type = item->reaction ? "Reaction" : item->encrypted ? "Encrypted DM" :
                            item->direct ? "Channel DM" : MeshRadio::channelName(item->preset);
-        display.printf("%s  %d dBm  %u/%u", type, item->rssi,
-                       selected_ + 1, MeshRadio::messageCount());
+        display.print(type);
+        if (!sentView_) display.printf("  %d dBm", item->rssi);
+        display.printf("  %u/%u", selected_ + 1, visibleCount());
+        uint32_t glyphs[8];
+        const unsigned glyphCapacity = sizeof(glyphs) / sizeof(*glyphs);
+        const unsigned reactions = MeshRadio::reactionGlyphs(*item, glyphs, glyphCapacity);
         lines(display, 19, 115, item->text, 33, 7, 11);
+        if (reactions) {
+            line(display, 19, 194, "Reactions");
+            int x = 81;
+            for (unsigned index = 0; index < reactions && index < glyphCapacity; ++index, x += 12) {
+                if (const auto* glyph = MeshText::emoji(glyphs[index])) drawEmoji(display, *glyph, x, 194);
+                else line(display, x, 194, "?");
+            }
+            if (reactions > glyphCapacity) {
+                display.setCursor(x, 194);
+                display.printf("+%u", reactions - glyphCapacity);
+            }
+        }
+        if (!sentView_ && MeshRadio::canReact(*item)) Ui::button(display, ReactButton, "R React");
     } else {
-        line(display, 19, 91, "No received messages");
+        line(display, 19, 91, sentView_ ? "No recent sent messages" : "No received messages");
     }
     if (selected_ > 0) {
-        Ui::button(display, {12, 210, 98, 30}, "Q Newer");
+        Ui::button(display, NewerMessage, "Q Newer");
     }
-    if (selected_ + 1 < MeshRadio::messageCount()) {
-        Ui::button(display, {130, 210, 98, 30}, "P Older");
+    if (selected_ + 1 < visibleCount()) {
+        Ui::button(display, OlderMessage, "P Older");
     }
     Ui::button(display, Compose, "N Public");
     Ui::button(display, Direct, "D Direct");
@@ -642,7 +759,7 @@ void MeshMenu::drawDetails(Adafruit_GFX& display) const
 
 void MeshMenu::markVisibleRead() const
 {
-    if (!settings_ && !details_ && !choosingPeer_ && !editing()) MeshRadio::markRead(selected_);
+    if (!sentView_ && !settings_ && !details_ && !choosingPeer_ && !editing()) MeshRadio::markRead(selected_);
 }
 
 void MeshMenu::draw(Adafruit_GFX& display) const

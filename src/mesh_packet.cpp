@@ -167,7 +167,8 @@ void putHeader(uint8_t* frame, uint32_t from, uint32_t to, uint32_t id, uint8_t 
     frame[15] = from & 0xff;
 }
 
-size_t putData(uint8_t* body, Type type, const void* bytes, size_t length, uint32_t requestId = 0)
+size_t putData(uint8_t* body, Type type, const void* bytes, size_t length, uint32_t requestId = 0,
+               uint32_t reactionTo = 0)
 {
     body[0] = 0x08;  // Data.portnum
     body[1] = static_cast<uint8_t>(type);
@@ -177,15 +178,24 @@ size_t putData(uint8_t* body, Type type, const void* bytes, size_t length, uint3
         writeLe(end, requestId);
         end += 4;
     }
+    if (reactionTo) {
+        *end++ = 0x3d;  // Data.reply_id, fixed32
+        writeLe(end, reactionTo);
+        end += 4;
+        *end++ = 0x45;  // Data.emoji, fixed32
+        writeLe(end, 1);
+        end += 4;
+    }
     return end - body;
 }
 
 size_t encode(uint8_t* frame, const char* channel, uint32_t from, uint32_t to, uint32_t id,
-              uint8_t hops, Type type, const void* bytes, size_t length, uint32_t requestId = 0)
+              uint8_t hops, Type type, const void* bytes, size_t length, uint32_t requestId = 0,
+              uint32_t reactionTo = 0)
 {
     putHeader(frame, from, to, id, hops, channelHash(channel));
     auto* body = frame + HeaderLength;
-    const size_t bodyLength = putData(body, type, bytes, length, requestId);
+    const size_t bodyLength = putData(body, type, bytes, length, requestId, reactionTo);
     return crypt(body, bodyLength, from, id) ? HeaderLength + bodyLength : 0;
 }
 }
@@ -243,6 +253,8 @@ bool decode(const uint8_t* frame, size_t length, const Header& header, const cha
             packet.wantResponse = field.value != 0;
         } else if (field.number == 6 && field.wireType == 5) {
             packet.requestId = readLe(field.bytes);
+        } else if (field.number == 7 && field.wireType == 5) {
+            packet.replyId = readLe(field.bytes);
         } else if (field.number == 8 && field.wireType == 5) {
             packet.reaction = readLe(field.bytes) != 0;
         }
@@ -302,21 +314,22 @@ bool decode(const uint8_t* frame, size_t length, const Header& header, const cha
 }
 
 size_t encodeText(uint8_t* frame, const char* channel, uint32_t from, uint32_t id,
-                  uint8_t hops, const char* text)
+                  uint8_t hops, const char* text, uint32_t reactionTo)
 {
     const size_t length = strnlen(text, MaxText + 1);
-    return length && length <= MaxText ? encode(frame, channel, from, Broadcast, id, hops, Type::Text, text, length) : 0;
+    return length && length <= MaxText ?
+           encode(frame, channel, from, Broadcast, id, hops, Type::Text, text, length, 0, reactionTo) : 0;
 }
 
 size_t encodeDirect(uint8_t* frame, uint32_t from, uint32_t to, uint32_t id, uint8_t hops,
-                    const char* text, const MeshCrypto::Key& key, uint32_t extraNonce)
+                    const char* text, const MeshCrypto::Key& key, uint32_t extraNonce, uint32_t reactionTo)
 {
     const size_t length = strnlen(text, MaxText + 1);
     if (!length || length > MaxText || to < 4 || to == Broadcast || from == to) {
         return 0;
     }
-    uint8_t body[MaxText + 5];
-    const size_t written = putData(body, Type::Text, text, length);
+    uint8_t body[MaxText + 15];
+    const size_t written = putData(body, Type::Text, text, length, 0, reactionTo);
     putHeader(frame, from, to, id, hops, 0);
     frame[12] |= 0x08;  // WantAck applies to addressed packets.
     return MeshCrypto::encrypt(key, from, id, extraNonce, body, written, frame + HeaderLength) ?
