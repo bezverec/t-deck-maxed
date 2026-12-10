@@ -22,12 +22,14 @@ constexpr Ui::Rect ResetAddress{61, 267, 100, 30};
 constexpr Ui::Rect CapsuleSetup{60, 267, 100, 30};
 constexpr Ui::Rect ClearCapsule{126, 202, 102, 28};
 constexpr Ui::Rect SavedPages{12, 218, 112, 26};
+constexpr Ui::Rect DomainsButton{130, 218, 98, 26};
+constexpr Ui::Rect ConfirmDomain{149, 267, 79, 30};
 constexpr Ui::Rect SavePage{137, 235, 91, 26};
 constexpr Ui::Rect UseCapsule{12, 150, 128, 26};
 constexpr Ui::Rect DeletePage{171, 267, 57, 30};
 constexpr Ui::Rect RefreshCard{12, 222, 90, 24};
 constexpr unsigned OfflineRows = 5;
-constexpr char HttpsScheme[] = "https://";
+using ReaderWeb::HttpsScheme;
 
 const char* offlineNotice(ReaderOffline::Result result, const char* success)
 {
@@ -65,6 +67,7 @@ void WebReader::open(Mode mode)
     address_.reset();
     offlinePage_.reset();
     if (mode == Mode::Gemini) Gemini::load(capsule_);
+    else domains_.load();
     notice_ = "";
     redraw_ = true;
 }
@@ -75,6 +78,8 @@ void WebReader::close()
     address_.reset();
     capsuleInput_.reset();
     offlinePage_.reset();
+    livePage_.reset();
+    while (webHistoryCount_) webHistory_[--webHistoryCount_].content.reset();
 }
 
 void WebReader::download(void* context)
@@ -88,10 +93,10 @@ void WebReader::download(void* context)
         request.error = Wiki::search(request.title, request.cancelled, request.results);
         break;
     case RequestKind::Page:
-        request.error = ReaderWeb::fetch(request.address, request.cancelled, request.page);
+        request.error = ReaderWeb::fetch(request.address, request.cancelled, *request.page);
         break;
     case RequestKind::Gemini:
-        request.error = Gemini::fetch(request.address, request.capsule, request.cancelled, request.page);
+        request.error = Gemini::fetch(request.address, request.capsule, request.cancelled, *request.page);
         break;
     }
     request.done.store(true);
@@ -109,18 +114,42 @@ void WebReader::request(const char* value, RequestKind kind)
         if (kind == RequestKind::Gemini) request_.capsule = capsule_;
         const char* error = kind == RequestKind::Gemini ?
             ReaderWeb::parseGeminiAddress(value, request_.capsule.host, request_.address) :
-            ReaderWeb::parseAddress(value, request_.address);
+            ReaderWeb::parseHttpsAddress(value, request_.address);
         if (error) {
             notice_ = error;
             Serial.printf("%s | URL rejected | %s\n", appName(), error);
             return;
         }
+        if (kind == RequestKind::Page && !domains_.approved(request_.address.host)) {
+            if (domains_.count() == WebDomains::Capacity) {
+                notice_ = "Domain list full. Remove one.";
+                return;
+            }
+            approvalOrigin_ = view_;
+            view_ = View::ApproveDomain;
+            notice_ = "";
+            Serial.println("Web | Domain approval required");
+            return;
+        }
     } else {
         strlcpy(request_.title, value, sizeof(request_.title));
     }
+    startRequest(kind);
+}
+
+void WebReader::startRequest(RequestKind kind)
+{
+    redraw_ = true;
     if (WiFi.status() != WL_CONNECTED) {
         notice_ = "Connect to Wi-Fi to read.";
         return;
+    }
+    if (kind == RequestKind::Page || kind == RequestKind::Gemini) {
+        request_.page.reset(new (std::nothrow) ReaderWeb::Page);
+        if (!request_.page) {
+            notice_ = "Not enough memory for request.";
+            return;
+        }
     }
     if (DeviceClock::reading().source == DeviceClock::Source::Unsynced) {
         notice_ = "Set date/time or sync the clock.";
@@ -130,6 +159,7 @@ void WebReader::request(const char* value, RequestKind kind)
     request_.cancelled.store(false);
     request_.done.store(false);
     running_ = xTaskCreate(download, "web-reader", 10240, &request_, 1, nullptr) == pdPASS;
+    if (!running_) request_.page.reset();
     notice_ = running_ ? (kind == RequestKind::Search ? "Searching..." : "Loading...") :
                          "Could not start request.";
 }
@@ -138,9 +168,13 @@ void WebReader::update()
 {
     if (!running_ || !request_.done.load()) return;
     running_ = false;
-    if (request_.cancelled.load()) return;
+    if (request_.cancelled.load()) {
+        request_.page.reset();
+        return;
+    }
     redraw_ = true;
     if (request_.error) {
+        request_.page.reset();
         notice_ = request_.error;
         if (request_.kind == RequestKind::Page || request_.kind == RequestKind::Gemini) {
             Serial.printf("%s | Page refused | %s\n", appName(), notice_);
@@ -148,10 +182,17 @@ void WebReader::update()
         return;
     }
     if (request_.kind == RequestKind::Page || request_.kind == RequestKind::Gemini) {
-        pages_.reset(request_.page.text);
-        view_ = View::Page;
-        notice_ = "";
-        Serial.printf("%s | Page ready | Host: %s | Pages: %u\n", appName(), request_.page.host, pages_.count());
+        if (view_ == View::WebLinks) {
+            if (webHistoryCount_ == HistorySize) {
+                std::move(webHistory_ + 1, webHistory_ + HistorySize, webHistory_);
+                --webHistoryCount_;
+            }
+            webHistory_[webHistoryCount_++] = {std::move(livePage_), pages_.page()};
+        }
+        livePage_ = std::move(request_.page);
+        restorePage(0);
+        Serial.printf("%s | Page ready | Host: %s | Pages: %u | Links: %u\n",
+                      appName(), pageHostForStatus(), pages_.count(), livePage_->linkCount);
         return;
     }
     if (request_.kind == RequestKind::Search) {
@@ -175,6 +216,31 @@ void WebReader::update()
     article_ = request_.article;
     prepareArticle();
     Serial.printf("Web | Article ready | Pages: %u | Links: %u\n", pages_.count(), article_.linkCount);
+}
+
+void WebReader::restorePage(unsigned page)
+{
+    pages_.reset(livePage_->text);
+    pages_.goTo(page);
+    view_ = View::Page;
+    notice_ = "";
+}
+
+const char* WebReader::pageHostForStatus() const
+{
+    return mode_ == Mode::Web && !ReaderWeb::builtInHost(livePage_->host) ? "custom HTTPS" : livePage_->host;
+}
+
+void WebReader::acceptDomain()
+{
+    redraw_ = true;
+    if (!domains_.add(request_.address.host)) {
+        notice_ = "Could not save domain.";
+        return;
+    }
+    Serial.println("Web | Domain approved");
+    view_ = approvalOrigin_;
+    startRequest(RequestKind::Page);
 }
 
 void WebReader::startSearch()
@@ -342,8 +408,9 @@ void WebReader::prepareArticle(unsigned page)
 
 void WebReader::showLinks()
 {
-    if (article_.linkCount) {
-        view_ = View::Links;
+    const bool webPage = view_ == View::Page;
+    if (webPage ? livePage_->linkCount : article_.linkCount) {
+        view_ = webPage ? View::WebLinks : View::Links;
         notice_ = "";
         selected_ = 0;
         redraw_ = true;
@@ -364,9 +431,26 @@ bool WebReader::back()
     } else if (view_ == View::Search) {
         view_ = searchOrigin_;
         notice_ = "";
-    } else if (view_ == View::Page) {
-        view_ = View::Address;
+    } else if (view_ == View::ApproveDomain) {
+        view_ = approvalOrigin_;
         notice_ = "";
+    } else if (view_ == View::ForgetDomain) {
+        view_ = View::Domains;
+        notice_ = "";
+    } else if (view_ == View::Domains) {
+        view_ = View::Bookmarks;
+        selected_ = 0;
+        notice_ = "";
+    } else if (view_ == View::Page) {
+        if (webHistoryCount_) {
+            auto& previous = webHistory_[--webHistoryCount_];
+            livePage_ = std::move(previous.content);
+            restorePage(previous.page);
+        } else {
+            livePage_.reset();
+            view_ = View::Address;
+            notice_ = "";
+        }
     } else if (view_ == View::Address) {
         view_ = addressOrigin_;
         notice_ = "";
@@ -385,6 +469,9 @@ bool WebReader::back()
         notice_ = "";
     } else if (view_ == View::Links) {
         view_ = View::Article;
+        notice_ = "";
+    } else if (view_ == View::WebLinks) {
+        view_ = View::Page;
         notice_ = "";
     } else if (view_ == View::Article) {
         if (historyCount_) {
@@ -405,14 +492,36 @@ bool WebReader::back()
 
 unsigned WebReader::itemCount() const
 {
+    if (view_ == View::WebLinks) return livePage_->linkCount;
+    if (view_ == View::Domains) return domains_.count();
     if (view_ == View::Results) return results_.count;
     return view_ == View::Bookmarks ? BookmarkCount : article_.linkCount;
 }
 
 const char* WebReader::itemTitle(unsigned index) const
 {
+    if (view_ == View::WebLinks) return livePage_->links[index].title;
+    if (view_ == View::Domains) return domains_.name(index);
     if (view_ == View::Results) return results_.titles[index];
     return view_ == View::Bookmarks ? Bookmarks[index] : article_.links[index];
+}
+
+unsigned WebReader::firstItem() const
+{
+    return selected_ / ListRows * ListRows;
+}
+
+void WebReader::selectItem()
+{
+    if (view_ == View::Domains) {
+        view_ = View::ForgetDomain;
+        notice_ = "";
+        redraw_ = true;
+    } else if (view_ == View::WebLinks) {
+        request(livePage_->links[selected_].url, RequestKind::Page);
+    } else {
+        request(itemTitle(selected_));
+    }
 }
 
 bool WebReader::handleKey(char key)
@@ -425,13 +534,31 @@ bool WebReader::handleKey(char key)
     }
     if (key == Keypad::Delete) return back();
     if (running_ && !request_.cancelled.load()) return false;
+    if (view_ == View::ApproveDomain) {
+        if (key == Keypad::Enter) acceptDomain();
+        return false;
+    }
+    if (view_ == View::ForgetDomain) {
+        if (key == Keypad::Enter) {
+            if (domains_.remove(selected_)) {
+                view_ = View::Domains;
+                selected_ = domains_.count() ? std::min(selected_, domains_.count() - 1) : 0;
+                notice_ = "Domain removed.";
+                Serial.println("Web | Domain removed");
+            } else {
+                notice_ = "Could not remove domain.";
+            }
+            redraw_ = true;
+        }
+        return false;
+    }
     if (view_ == View::OfflineList || view_ == View::OfflineDelete) return offlineKey(key);
     if (view_ == View::Article || view_ == View::Page || view_ == View::OfflinePage) {
         if (key == 'q' && pages_.page() > 0) {
             pages_.goTo(pages_.page() - 1);
         } else if (key == 'p' && pages_.page() + 1 < pages_.count()) {
             pages_.goTo(pages_.page() + 1);
-        } else if (view_ == View::Article && (key == 'l' || key == Keypad::Enter)) {
+        } else if (view_ != View::OfflinePage && (key == 'l' || key == Keypad::Enter)) {
             showLinks();
         } else if (key == 's' && view_ != View::OfflinePage) {
             saveOffline();
@@ -441,6 +568,10 @@ bool WebReader::handleKey(char key)
     } else if (key == 'o' && (view_ == View::Bookmarks || view_ == View::GeminiHome)) {
         offlineSelected_ = 0;
         showOffline();
+    } else if (key == 'a' && view_ == View::Bookmarks) {
+        view_ = View::Domains;
+        selected_ = 0;
+        notice_ = "";
     } else if (view_ == View::GeminiHome) {
         if (key == 'g') startCapsule();
         if (key == 'u' || key == Keypad::Enter) startAddress();
@@ -452,8 +583,12 @@ bool WebReader::handleKey(char key)
         --selected_;
     } else if (key == 's' && selected_ + 1 < itemCount()) {
         ++selected_;
+    } else if (key == 'q' && firstItem()) {
+        selected_ = firstItem() - ListRows;
+    } else if (key == 'p' && firstItem() + ListRows < itemCount()) {
+        selected_ = firstItem() + ListRows;
     } else if (key == Keypad::Enter && selected_ < itemCount()) {
-        request(itemTitle(selected_));
+        selectItem();
     } else {
         return false;
     }
@@ -495,8 +630,8 @@ void WebReader::showOffline(bool remount)
 void WebReader::saveOffline()
 {
     const bool article = view_ == View::Article;
-    const auto result = ReaderOffline::save(offlineKind(), article ? article_.title : request_.page.title,
-                                            article ? article_.text : request_.page.text);
+    const auto result = ReaderOffline::save(offlineKind(), article ? article_.title : livePage_->title,
+                                            article ? article_.text : livePage_->text);
     notice_ = offlineNotice(result, "Saved to microSD.");
     Serial.printf("%s | Offline save | %s\n", appName(), notice_);
 }
@@ -580,6 +715,9 @@ bool WebReader::handleTap(int x, int y)
 {
     if (Back.contains(x, y)) return back();
     if (running_ && !request_.cancelled.load()) return false;
+    if (view_ == View::ApproveDomain || view_ == View::ForgetDomain) {
+        return ConfirmDomain.contains(x, y) && handleKey(Keypad::Enter);
+    }
     if (editing()) {
         if (Find.contains(x, y)) editorKey(Keypad::Enter);
         if (view_ == View::CapsuleHost && ClearCapsule.contains(x, y)) editorKey(Keypad::Mic);
@@ -606,6 +744,8 @@ bool WebReader::handleTap(int x, int y)
         if (SavePage.contains(x, y)) return handleKey('s');
     } else if ((view_ == View::Bookmarks || view_ == View::GeminiHome) && SavedPages.contains(x, y)) {
         return handleKey('o');
+    } else if (view_ == View::Bookmarks && DomainsButton.contains(x, y)) {
+        return handleKey('a');
     } else if (view_ == View::GeminiHome) {
         if (CapsuleSetup.contains(x, y)) startCapsule();
         if (Find.contains(x, y)) startAddress();
@@ -614,10 +754,13 @@ bool WebReader::handleTap(int x, int y)
     } else if (Url.contains(x, y) && (view_ == View::Bookmarks || view_ == View::Results)) {
         startAddress();
     } else {
-        for (unsigned i = 0; i < itemCount(); ++i) {
-            if (itemRow(i).contains(x, y)) {
+        if (Previous.contains(x, y)) return handleKey('q');
+        if (Next.contains(x, y)) return handleKey('p');
+        const unsigned first = firstItem();
+        for (unsigned i = first; i < std::min(first + ListRows, itemCount()); ++i) {
+            if (itemRow(i - first).contains(x, y)) {
                 selected_ = i;
-                request(itemTitle(i));
+                selectItem();
                 break;
             }
         }
@@ -625,11 +768,38 @@ bool WebReader::handleTap(int x, int y)
     return false;
 }
 
+void WebReader::drawDomainPrompt(Adafruit_GFX& display, bool remove) const
+{
+    const char* host = remove ? domains_.name(selected_) : request_.address.host;
+    display.setCursor(12, 49);
+    display.print(remove ? "Remove HTTPS approval?" : "Approve HTTPS domain?");
+    display.drawRect(12, 68, 216, 113, GxEPD_BLACK);
+    constexpr size_t columns = 34;
+    for (size_t i = 0, length = strlen(host); i < length; i += columns) {
+        display.setCursor(18, 79 + (i / columns) * 12);
+        for (size_t j = i; j < std::min(i + columns, length); ++j) display.write(host[j]);
+    }
+    display.setCursor(12, 192);
+    display.print(remove ? "Ask again on the next visit." : "Save approval for this exact host.");
+    display.setCursor(12, 207);
+    display.print(remove ? "Saved offline pages stay." : "TLS certificates are still checked.");
+    display.setCursor(12, 251);
+    display.print(notice_);
+    Ui::button(display, Back, "Back");
+    Ui::button(display, ConfirmDomain, remove ? "Remove" : "Approve");
+    display.setCursor(12, 307);
+    display.print("Enter Confirm  Del Back");
+}
+
 void WebReader::draw(Adafruit_GFX& display) const
 {
     display.setTextSize(1);
     if (view_ == View::OfflineList || view_ == View::OfflineDelete) {
         drawOffline(display);
+        return;
+    }
+    if (view_ == View::ApproveDomain || view_ == View::ForgetDomain) {
+        drawDomainPrompt(display, view_ == View::ForgetDomain);
         return;
     }
     if (view_ == View::GeminiHome) {
@@ -650,7 +820,8 @@ void WebReader::draw(Adafruit_GFX& display) const
     }
     display.setCursor(12, 48);
     if (view_ == View::OfflinePage) display.print("Offline copy");
-    else if (view_ == View::Page) printTitle(display, request_.page.host, 35);
+    else if (view_ == View::Page || view_ == View::WebLinks) printTitle(display, livePage_->host, 35);
+    else if (view_ == View::Domains) display.print("Web");
     else if (editingCapsule()) display.print("Gemini setup");
     else if (view_ != View::Address || mode_ == Mode::Web) {
         display.print(view_ == View::Address ? "Web reader" : Wiki::Host);
@@ -660,7 +831,7 @@ void WebReader::draw(Adafruit_GFX& display) const
                             keyboard_ == Keyboard::Extra ? "More symbols" : uppercase_ ? "ABC" : "abc";
     if (view_ == View::Article || view_ == View::Page || view_ == View::OfflinePage) {
         printTitle(display, view_ == View::OfflinePage ? offlinePage_->title :
-                            view_ == View::Page ? request_.page.title : article_.title, 34);
+                            view_ == View::Page ? livePage_->title : article_.title, 34);
         Reader::Pages::Lines lines;
         const unsigned count = pages_.read(lines);
         for (unsigned i = 0; i < count; ++i) {
@@ -673,7 +844,8 @@ void WebReader::draw(Adafruit_GFX& display) const
         display.print(position);
         if (pages_.page()) Ui::button(display, Previous, "Prev");
         if (pages_.page() + 1 < pages_.count()) Ui::button(display, Next, "Next");
-        if (view_ == View::Article && article_.linkCount) Ui::button(display, Links, "Links");
+        if ((view_ == View::Article && article_.linkCount) ||
+            (view_ == View::Page && livePage_->linkCount)) Ui::button(display, Links, "Links");
         if (view_ != View::OfflinePage) {
             Ui::button(display, SavePage, "Save offline");
             display.setCursor(12, 307);
@@ -742,28 +914,37 @@ void WebReader::draw(Adafruit_GFX& display) const
         display.print(notice_);
         if (!running_ || request_.cancelled.load()) Ui::button(display, Find, url ? "Open" : "Find");
     } else {
-        display.print(view_ == View::Links ? "Related articles" :
+        display.print(view_ == View::Links ? "Related articles" : view_ == View::WebLinks ? "Page links" :
+                      view_ == View::Domains ? "Approved custom domains" :
                       view_ == View::Results ? "Search results" : "Choose an article");
-        for (unsigned i = 0; i < itemCount(); ++i) {
-            const auto row = itemRow(i);
+        const unsigned first = firstItem();
+        for (unsigned i = first; i < std::min(first + ListRows, itemCount()); ++i) {
+            const auto row = itemRow(i - first);
             display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
             if (i == selected_) display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
             display.setCursor(row.x + 10, row.y + 9);
             printTitle(display, itemTitle(i), 33);
         }
         display.setCursor(12, 251);
-        display.print(notice_);
+        display.print(view_ == View::Domains && !itemCount() && !*notice_ ?
+                      "Enter a new domain using URL." : notice_);
+        if (first) Ui::button(display, Previous, "Prev");
+        if (first + ListRows < itemCount()) Ui::button(display, Next, "Next");
         if ((view_ == View::Bookmarks || view_ == View::Results) && (!running_ || request_.cancelled.load())) {
             Ui::button(display, Url, "U URL");
             Ui::button(display, Find, "Find");
         }
-        if (view_ == View::Bookmarks) Ui::button(display, SavedPages, "O Saved pages");
+        if (view_ == View::Bookmarks) {
+            Ui::button(display, SavedPages, "O Saved pages");
+            Ui::button(display, DomainsButton, "A Domains");
+        }
     }
     Ui::button(display, Back, running_ && !request_.cancelled.load() ? "Cancel" : "Back");
     display.setCursor(12, 307);
     display.print(view_ == View::OfflinePage ? "Q/P Pages  Del Back" :
                   view_ == View::Address ? "Enter Open  Mic resets URL" :
                   editingCapsule() ? "Enter Continue" :
+                  view_ == View::Domains ? "W/S Select  Enter Remove" :
                   editing() ? "Enter Search" : "W/S Select  Enter Open  Del Back");
 }
 
@@ -780,7 +961,14 @@ void WebReader::printStatus() const
         Serial.printf("Web | Article | Page: %u/%u\n", pages_.page() + 1, pages_.count());
     } else if (view_ == View::Page) {
         Serial.printf("%s | Page | Host: %s | Page: %u/%u\n",
-                      appName(), request_.page.host, pages_.page() + 1, pages_.count());
+                      appName(), pageHostForStatus(), pages_.page() + 1, pages_.count());
+    } else if (view_ == View::WebLinks || view_ == View::Domains) {
+        Serial.printf("Web | %s | Items: %u | %s\n", view_ == View::WebLinks ? "Page links" : "Approved domains",
+                      itemCount(), notice_);
+    } else if (view_ == View::ApproveDomain) {
+        Serial.printf("Web | Awaiting domain approval%s%s\n", *notice_ ? " | " : "", notice_);
+    } else if (view_ == View::ForgetDomain) {
+        Serial.printf("Web | Awaiting domain removal%s%s\n", *notice_ ? " | " : "", notice_);
     } else if (view_ == View::GeminiHome) {
         Serial.printf("Gemini | Home | Capsule: %s\n", *capsule_.host ? "configured" : "not set");
     } else if (view_ == View::OfflineList || view_ == View::OfflineDelete) {

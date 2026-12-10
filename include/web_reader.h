@@ -9,6 +9,7 @@
 #include "reader_pages.h"
 #include "reader_web.h"
 #include "web_address_input.h"
+#include "web_domains.h"
 #include "wiki_article.h"
 
 class WebReader {
@@ -28,7 +29,7 @@ public:
 private:
     enum class View {
         Bookmarks, Search, Results, Article, Links, Address, Page, GeminiHome, CapsuleHost, CapsulePin,
-        OfflineList, OfflinePage, OfflineDelete
+        OfflineList, OfflinePage, OfflineDelete, WebLinks, ApproveDomain, Domains, ForgetDomain
     };
     enum class Keyboard { Letters, Symbols, Extra };
     enum class RequestKind { Article, Search, Page, Gemini };
@@ -38,7 +39,7 @@ private:
         Wiki::Article article;
         Wiki::SearchResults results;
         ReaderWeb::Address address;
-        ReaderWeb::Page page;
+        std::unique_ptr<ReaderWeb::Page> page;
         Gemini::Capsule capsule;
         char title[Wiki::TitleBytes];
         RequestKind kind = RequestKind::Article;
@@ -48,11 +49,23 @@ private:
         Wiki::Article article;
         unsigned page;
     };
+    struct WebHistoryEntry {
+        std::unique_ptr<ReaderWeb::Page> content;
+        unsigned page;
+    };
     static constexpr unsigned MaxLines = 64;
     static constexpr unsigned HistorySize = 3;
+    static constexpr unsigned ListRows = 6;
 
     static void download(void* context);
     void request(const char* value, RequestKind kind = RequestKind::Article);
+    void startRequest(RequestKind kind);
+    void restorePage(unsigned page);
+    const char* pageHostForStatus() const;
+    void acceptDomain();
+    void drawDomainPrompt(Adafruit_GFX& display, bool remove) const;
+    void selectItem();
+    unsigned firstItem() const;
     void startSearch();
     void startAddress();
     void startCapsule();
@@ -82,10 +95,15 @@ private:
     View articleOrigin_ = View::Bookmarks;
     View searchOrigin_ = View::Bookmarks;
     View addressOrigin_ = View::Bookmarks;
+    View approvalOrigin_ = View::Bookmarks;
     Wiki::Article article_;
     Wiki::SearchResults results_;
     HistoryEntry history_[HistorySize];
     unsigned historyCount_ = 0;
+    WebHistoryEntry webHistory_[HistorySize]{};
+    unsigned webHistoryCount_ = 0;
+    std::unique_ptr<ReaderWeb::Page> livePage_;
+    WebDomains domains_;
     Reader::Pages pages_;
     struct OfflinePage {
         ReaderOffline::Title title;

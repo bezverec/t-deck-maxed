@@ -289,7 +289,7 @@ bool clear()
 const char* fetch(const ReaderWeb::Address& address, const Capsule& capsule, const std::atomic<bool>& cancelled,
                   ReaderWeb::Page& page)
 {
-    if (!address.host || !*capsule.host || strcmp(address.host, capsule.host) != 0) return "Domain is not approved.";
+    if (!*address.host || !*capsule.host || strcmp(address.host, capsule.host) != 0) return "Domain is not approved.";
     const Transfer transfer{cancelled, millis()};
     WiFiClient tcp;
     if (cancelled.load() || !tcp.connect(capsule.host, Port, ConnectTimeout)) {
@@ -340,7 +340,7 @@ const char* fetch(const ReaderWeb::Address& address, const Capsule& capsule, con
     transfer.run([&] { return mbedtls_ssl_close_notify(&tls->context); });
     if (memchr(body.get(), '\0', size)) return "Unsupported text encoding.";
     body[size] = '\0';
-    page.host = address.host;
+    snprintf(page.host, sizeof(page.host), "%s", address.host);
     page.title[0] = '\0';
     if (gemtext) gemtextToText(body.get(), page);
     else Reader::displayText(body.get(), page.text, sizeof(page.text));
