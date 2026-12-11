@@ -117,7 +117,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.52.00";
+constexpr char FirmwareVersion[] = "v00.53.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -2936,10 +2936,9 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::Recorder, source);
         } else if (ch == 'f') {
             showScreen(Screen::Files, source);
-        } else if (ch == 'e') {
-            showScreen(Screen::Web, source);
-        } else if (ch == 'x') {
-            showScreen(Screen::Gemini, source);
+        } else if (ch == 'e' || ch == 'x') {
+            const bool https = ch == 'e' && source == InputSource::Keyboard && heldShiftKeys;
+            showScreen(https ? Screen::Web : Screen::Gemini, source);
         } else if (ch == 'm') {
             showScreen(Screen::Radio, source);
         } else if (ch == 'c') {
@@ -3264,6 +3263,8 @@ void pollInputs()
             handleKey({shortcut, 0, 0}, InputSource::Usb);
         } else if (screen == Screen::Home && ch == '>') {
             handleKey({'x', 0, 0}, InputSource::Usb);
+        } else if (screen == Screen::Home && raw == 'E') {
+            showScreen(Screen::Web, InputSource::Usb);
         } else if (screen == Screen::Notepad || screen == Screen::Calendar ||
                    screen == Screen::Reminders || screen == Screen::Clock) {
             if (ch == 31 || (ch == '?' && !editingText())) {
@@ -3334,7 +3335,7 @@ void pollInputs()
                 const char key = ch == 127 ? Keypad::Delete : static_cast<char>(isReaderScreen(screen) ? raw : ch);
                 handleKey({key, 0, 0}, InputSource::Usb);
             }
-        } else if (ch == 't' && (screen != Screen::Gemini || !webReader.awaitingCapsuleTrust())) {
+        } else if (ch == 't' && screen != Screen::Gemini) {
             DeviceClock::printStatus();
         } else if (screen == Screen::TileOrder || isReaderScreen(screen)) {
             if (ch == '?' && isReaderScreen(screen)) {

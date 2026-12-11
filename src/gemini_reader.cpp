@@ -346,10 +346,22 @@ const Capsule* TrustStore::find(const char* host) const
 
 const Capsule* TrustStore::first() const
 {
+    return at(0);
+}
+
+const Capsule* TrustStore::at(unsigned index) const
+{
     for (const auto& capsule : capsules_) {
-        if (*capsule.host) return &capsule;
+        if (*capsule.host && index-- == 0) return &capsule;
     }
     return nullptr;
+}
+
+unsigned TrustStore::count() const
+{
+    unsigned saved = 0;
+    for (const auto& capsule : capsules_) saved += *capsule.host != '\0';
+    return saved;
 }
 
 bool TrustStore::full() const

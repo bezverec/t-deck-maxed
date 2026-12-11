@@ -27,7 +27,6 @@ constexpr Ui::Rect Back{12, 265, 100, 34};
 constexpr Ui::Rect PasswordBack{12, 265, 60, 34};
 constexpr Ui::Rect RevealPassword{80, 265, 80, 34};
 constexpr Ui::Rect Join{168, 265, 60, 34};
-constexpr uint32_t LastCharacterMs = 1500;
 constexpr uint32_t FirstRetryMs = 5000;
 constexpr uint32_t MaxRetryMs = 300000;
 constexpr uint32_t ConnectTimeoutMs = 20000;
@@ -325,9 +324,7 @@ void WifiMenu::finishScan(int16_t count)
 void WifiMenu::update()
 {
     const uint32_t now = millis();
-    if (page_ == Page::Password && lastCharacterVisible_ &&
-        now - lastCharacterAt_ >= LastCharacterMs) {
-        lastCharacterVisible_ = false;
+    if (page_ == Page::Password && passwordVisibility_.update(now)) {
         redraw_ = true;
     }
     if (page_ == Page::Scanning) {
@@ -440,9 +437,7 @@ void WifiMenu::clearPassword()
 
 void WifiMenu::hidePassword()
 {
-    redraw_ |= passwordVisible_ || lastCharacterVisible_;
-    passwordVisible_ = false;
-    lastCharacterVisible_ = false;
+    redraw_ |= passwordVisibility_.hide();
 }
 
 void WifiMenu::selectNetwork(bool editPassword)
@@ -597,7 +592,7 @@ void WifiMenu::handlePasswordKey(Keypad::Key key, bool shifted)
             openNetworks("");
         } else {
             password_[--passwordLength_] = '\0';
-            lastCharacterVisible_ = false;
+            passwordVisibility_.hideLast();
             notice_ = "";
         }
         break;
@@ -622,8 +617,7 @@ void WifiMenu::handlePasswordKey(Keypad::Key key, bool shifted)
         } else {
             password_[passwordLength_++] = typed;
             password_[passwordLength_] = '\0';
-            lastCharacterVisible_ = !passwordVisible_;
-            lastCharacterAt_ = millis();
+            passwordVisibility_.typed(millis());
             notice_ = "";
         }
         break;
@@ -752,8 +746,7 @@ void WifiMenu::handleTap(int x, int y)
         } else if (Join.contains(x, y)) {
             handlePasswordKey({Keypad::Enter, 0, 0}, false);
         } else if (RevealPassword.contains(x, y)) {
-            passwordVisible_ = !passwordVisible_;
-            lastCharacterVisible_ = false;
+            passwordVisibility_.toggle();
             redraw_ = true;
         } else if (Case.contains(x, y)) {
             handlePasswordKey({Keypad::Alt, 0, 0}, false);
@@ -864,8 +857,7 @@ void WifiMenu::draw(Adafruit_GFX& display) const
                 if (i % CharactersPerRow == 0) {
                     display.setCursor(Left + 6, 70 + 9 * (i / CharactersPerRow));
                 }
-                const bool reveal = passwordVisible_ ||
-                                    (lastCharacterVisible_ && i + 1 == passwordLength_);
+                const bool reveal = passwordVisibility_.reveals(i + 1 == passwordLength_);
                 display.write(reveal ? password_[i] : '*');
             }
         }
@@ -895,7 +887,7 @@ void WifiMenu::draw(Adafruit_GFX& display) const
         Ui::button(display, Space, "Space");
         Ui::button(display, Zero, "0");
         Ui::button(display, PasswordBack, "Back");
-        Ui::button(display, RevealPassword, passwordVisible_ ? "Hide" : "Show");
+        Ui::button(display, RevealPassword, passwordVisibility_.showingAll() ? "Hide" : "Show");
         Ui::button(display, Join, "Join");
         line(display, 309, "Alt Case/More  Sym Symbols");
         break;

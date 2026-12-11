@@ -22,6 +22,8 @@ public:
     bool load();
     const Capsule* find(const char* host) const;
     const Capsule* first() const;
+    const Capsule* at(unsigned index) const;
+    unsigned count() const;
     bool full() const;
     bool save(const Capsule& capsule);
     bool remove(const char* host);

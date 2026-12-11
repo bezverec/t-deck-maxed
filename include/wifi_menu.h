@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "keypad_layout.h"
+#include "secret_visibility.h"
 
 class WifiMenu {
 public:
@@ -76,9 +77,7 @@ private:
     Input input_ = Input::Lower;
     char password_[65] = {};
     size_t passwordLength_ = 0;
-    bool passwordVisible_ = false;
-    bool lastCharacterVisible_ = false;
-    uint32_t lastCharacterAt_ = 0;
+    SecretVisibility passwordVisibility_;
     String activeSsid_;
     IPAddress ip_;
     const char* notice_ = "";

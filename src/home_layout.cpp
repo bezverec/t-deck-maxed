@@ -65,9 +65,12 @@ void HomeLayout::begin()
             *next++ = app;
         }
     };
-    for (const auto* app = stored; app != end; ++app) {
-        if (std::find(Home::DefaultOrder.begin(), Home::DefaultOrder.end(), *app) != Home::DefaultOrder.end()) {
-            append(*app);
+    const Home::App* begin = stored;
+    const bool hasGemini = std::find(begin, end, Home::App::Gemini) != end;
+    for (const auto* app = begin; app != end; ++app) {
+        const auto candidate = *app == Home::App::Web && !hasGemini ? Home::App::Gemini : *app;
+        if (std::find(Home::DefaultOrder.begin(), Home::DefaultOrder.end(), candidate) != Home::DefaultOrder.end()) {
+            append(candidate);
         }
     }
     // Ignore retired IDs and place apps missing from an older save at the end.

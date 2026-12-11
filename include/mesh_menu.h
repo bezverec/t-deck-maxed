@@ -4,6 +4,7 @@
 
 #include "keypad_layout.h"
 #include "mesh_radio.h"
+#include "secret_visibility.h"
 
 class MeshMenu {
 public:
@@ -80,6 +81,7 @@ private:
     uint32_t draftChannel_ = 0;
     MeshCrypto::Key recipientKey_{};
     char channelName_[MeshChannel::MaxName + 1]{};
+    SecretVisibility keyVisibility_;
     char text_[MeshPacket::MaxText + 1]{};
     char compose_[MeshPacket::MaxText + 1]{};
     const char* notice_ = "";

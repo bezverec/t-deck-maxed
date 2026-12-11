@@ -16,6 +16,7 @@ constexpr Ui::Rect Back{12, 251, 99, 32};
 constexpr Ui::Rect Accept{129, 251, 99, 32};
 constexpr Ui::Rect SettingsBack{80, 237, 80, 31};
 constexpr Ui::Rect EmojiButton{162, 214, 66, 27};
+constexpr Ui::Rect RevealKey{152, 214, 76, 27};
 constexpr Ui::Rect ChannelButton{12, 214, 100, 27};
 constexpr Ui::Rect RemoveChannel{12, 199, 100, 30};
 constexpr Ui::Rect EmojiPrevious{12, 201, 60, 30};
@@ -163,6 +164,7 @@ void MeshMenu::open(bool settings)
 
 bool MeshMenu::close()
 {
+    redraw_ |= keyVisibility_.hide();
     if (settings_ && changed_ && !MeshRadio::save(draft_)) {
         notice_ = "Could not save LoRa settings";
         redraw_ = true;
@@ -236,6 +238,7 @@ void MeshMenu::adjust(int direction)
 
 void MeshMenu::openEditor(Editor editor, const char* initial)
 {
+    keyVisibility_.hide();
     editor_ = editor;
     strlcpy(text_, initial, sizeof(text_));
     emojiPicker_ = false;
@@ -437,6 +440,7 @@ void MeshMenu::composeDirect()
 
 void MeshMenu::finishEditor()
 {
+    if (editor_ == Editor::ChannelKey) keyVisibility_.hide();
     size_t length = strlen(text_);
     while (length && text_[length - 1] == ' ') {
         text_[--length] = '\0';
@@ -549,13 +553,17 @@ bool MeshMenu::handleKey(Keypad::Key key, bool shifted)
             memset(text_, 0, sizeof(text_));
             editor_ = Editor::None;
             notice_ = "";
+            keyVisibility_.hide();
         } else if (ch == Keypad::Delete) {
             MeshText::eraseLast(text_);
+            keyVisibility_.hideLast();
         } else if (ch == Keypad::Sym && editor_ == Editor::Message) {
             emojiPicker_ = true;
             emojiSelection_ = 0;
         } else if (ch == Keypad::Mic && editor_ == Editor::Message) {
             toggleChannel();
+        } else if (ch == Keypad::Mic && editor_ == Editor::ChannelKey) {
+            keyVisibility_.toggle();
         } else if (ch == Keypad::Alt || ch == Keypad::Sym) {
             symbols_ = !symbols_;
         } else {
@@ -563,6 +571,7 @@ bool MeshMenu::handleKey(Keypad::Key key, bool shifted)
             if (input >= ' ' && input <= '~' && length < limit && (length || input != ' ')) {
                 text_[length] = input;
                 text_[length + 1] = '\0';
+                if (editor_ == Editor::ChannelKey) keyVisibility_.typed(millis());
             }
         }
         redraw_ = true;
@@ -671,6 +680,8 @@ bool MeshMenu::handleTap(int x, int y)
             handleKey({Keypad::Sym, 0, 0}, false);
         } else if (editor_ == Editor::Message && ChannelButton.contains(x, y)) {
             toggleChannel();
+        } else if (editor_ == Editor::ChannelKey && RevealKey.contains(x, y)) {
+            handleKey({Keypad::Mic, 0, 0}, false);
         } else if (Back.contains(x, y)) {
             handleKey({Keypad::Delete, Keypad::Delete, Keypad::Delete}, true);
         } else if (Accept.contains(x, y)) {
@@ -789,7 +800,7 @@ void MeshMenu::drawEditor(Adafruit_GFX& display) const
         const unsigned length = strlen(text_);
         for (unsigned i = 0; i < length; ++i) {
             if (i % 32 == 0) display.setCursor(19, 88 + (i / 32) * 15);
-            display.write('*');
+            display.write(keyVisibility_.reveals(i + 1 == length) ? text_[i] : '*');
         }
         display.setCursor(19, 129);
         display.printf("%u characters", length);
@@ -805,10 +816,11 @@ void MeshMenu::drawEditor(Adafruit_GFX& display) const
         line(display, 12, 223, symbols_ ? "Symbols mode" : "Type on keyboard");
     }
     if (composing) Ui::button(display, EmojiButton, "Sym Emoji");
+    if (key) Ui::button(display, RevealKey, keyVisibility_.showingAll() ? "Hide" : "Show");
     Ui::button(display, Back, "Cancel");
     Ui::button(display, Accept, composing ? "Send" : key ? "Save channel" : channelName ? "Next" : "Use name");
     if (notice_ && notice_[0]) line(display, 12, 289, notice_);
-    line(display, 12, 305, "Alt Symbols   Shift+Del Cancel");
+    line(display, 12, 305, key ? "Alt Symbols   Mic Show/Hide" : "Alt Symbols   Shift+Del Cancel");
 }
 
 void MeshMenu::drawChannelSetup(Adafruit_GFX& display) const
@@ -1107,6 +1119,7 @@ void MeshMenu::drawLock(Adafruit_GFX& display, bool saving)
 
 bool MeshMenu::takeRedraw()
 {
+    if (editor_ == Editor::ChannelKey) redraw_ |= keyVisibility_.update(millis());
     const bool pending = redraw_;
     redraw_ = false;
     return pending;

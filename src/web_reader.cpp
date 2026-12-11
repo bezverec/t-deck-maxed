@@ -323,6 +323,7 @@ void WebReader::startCapsule()
         notice_ = "Could not read saved capsule pins.";
         return;
     }
+    capsuleOrigin_ = view_;
     view_ = View::CapsuleHost;
     capsuleInput_.reset();
     keyboard_ = Keyboard::Letters;
@@ -349,7 +350,9 @@ void WebReader::capsuleKey(char key)
             return;
         }
         if (forget) {
-            if (trustedCapsules_.find(draftCapsule_.host)) {
+            if (const auto* capsule = trustedCapsules_.find(draftCapsule_.host)) {
+                draftCapsule_ = *capsule;
+                forgetCapsuleOrigin_ = View::CapsuleHost;
                 view_ = View::ForgetCapsule;
                 notice_ = "";
             } else {
@@ -371,7 +374,7 @@ void WebReader::capsuleKey(char key)
     } else {
         capsuleInput_.reset();
         address_.reset();
-        view_ = View::GeminiHome;
+        view_ = capsuleOrigin_;
         notice_ = "Gemini capsule saved.";
         Serial.println("Gemini | Capsule saved");
     }
@@ -397,7 +400,9 @@ void WebReader::forgetCapsule()
         return;
     }
     capsuleInput_.reset();
-    view_ = View::GeminiHome;
+    view_ = forgetCapsuleOrigin_ == View::TrustedCapsules ? View::TrustedCapsules : capsuleOrigin_;
+    const unsigned count = trustedCapsules_.count();
+    selected_ = count ? std::min(selected_, count - 1) : 0;
     notice_ = "Gemini capsule pin removed.";
     Serial.println("Gemini | Capsule removed");
 }
@@ -538,7 +543,7 @@ bool WebReader::back()
         view_ = approvalOrigin_;
         notice_ = "";
     } else if (view_ == View::ForgetCapsule) {
-        view_ = View::CapsuleHost;
+        view_ = forgetCapsuleOrigin_;
         notice_ = "";
     } else if (view_ == View::ForgetDomain) {
         view_ = View::Domains;
@@ -546,7 +551,7 @@ bool WebReader::back()
     } else if (view_ == View::RemoveBookmark) {
         view_ = View::GeminiBookmarks;
         notice_ = "";
-    } else if (view_ == View::GeminiBookmarks) {
+    } else if (view_ == View::GeminiBookmarks || view_ == View::TrustedCapsules) {
         view_ = View::GeminiHome;
         notice_ = "";
     } else if (view_ == View::Domains) {
@@ -573,7 +578,7 @@ bool WebReader::back()
             view_ = View::CapsuleHost;
             capsuleInput_.insertPrefix(draftCapsule_.host);
         } else {
-            view_ = View::GeminiHome;
+            view_ = capsuleOrigin_;
         }
         notice_ = "";
     } else if (view_ == View::Results) {
@@ -607,6 +612,7 @@ unsigned WebReader::itemCount() const
 {
     if (view_ == View::PageLinks) return livePage_->linkCount;
     if (view_ == View::GeminiBookmarks) return geminiBookmarks_.count();
+    if (view_ == View::TrustedCapsules) return trustStoreReady_ ? trustedCapsules_.count() : 0;
     if (view_ == View::Domains) return domains_.count();
     if (view_ == View::Results) return results_.count;
     return view_ == View::Bookmarks ? BookmarkCount : article_.linkCount;
@@ -616,6 +622,7 @@ const char* WebReader::itemTitle(unsigned index) const
 {
     if (view_ == View::PageLinks) return livePage_->links[index].title;
     if (view_ == View::GeminiBookmarks) return geminiBookmarks_.at(index).title;
+    if (view_ == View::TrustedCapsules) return trustedCapsules_.at(index)->host;
     if (view_ == View::Domains) return domains_.name(index);
     if (view_ == View::Results) return results_.titles[index];
     return view_ == View::Bookmarks ? Bookmarks[index] : article_.links[index];
@@ -630,6 +637,12 @@ void WebReader::selectItem()
 {
     if (view_ == View::Domains) {
         view_ = View::ForgetDomain;
+        notice_ = "";
+        redraw_ = true;
+    } else if (view_ == View::TrustedCapsules) {
+        draftCapsule_ = *trustedCapsules_.at(selected_);
+        forgetCapsuleOrigin_ = View::TrustedCapsules;
+        view_ = View::ForgetCapsule;
         notice_ = "";
         redraw_ = true;
     } else if (view_ == View::PageLinks) {
@@ -703,11 +716,18 @@ bool WebReader::handleKey(char key)
     } else if (view_ == View::GeminiHome) {
         if (key == 'g') startCapsule();
         if (key == 'u' || key == Keypad::Enter) startAddress();
+        if (key == 't') {
+            view_ = View::TrustedCapsules;
+            selected_ = 0;
+            notice_ = trustStoreReady_ ? "" : "Could not read saved capsule pins.";
+        }
         if (key == 'b') {
             view_ = View::GeminiBookmarks;
             selected_ = 0;
             notice_ = geminiBookmarks_.ready() ? "" : "Could not read bookmarks.";
         }
+    } else if (view_ == View::TrustedCapsules && key == 'g') {
+        startCapsule();
     } else if (view_ == View::GeminiBookmarks && key == 'd' && itemCount()) {
         view_ = View::RemoveBookmark;
         notice_ = "";
@@ -892,13 +912,14 @@ bool WebReader::handleTap(int x, int y)
         return handleKey('a');
     } else if (view_ == View::GeminiHome) {
         if (GeminiBookmarksButton.contains(x, y)) return handleKey('b');
-        if (CapsuleSetup.contains(x, y)) startCapsule();
+        if (CapsuleSetup.contains(x, y)) return handleKey('t');
         if (Find.contains(x, y)) startAddress();
     } else if (Find.contains(x, y) && (view_ == View::Bookmarks || view_ == View::Results)) {
         startSearch();
     } else if (Url.contains(x, y) && (view_ == View::Bookmarks || view_ == View::Results)) {
         startAddress();
     } else {
+        if (view_ == View::TrustedCapsules && Find.contains(x, y)) return handleKey('g');
         if (view_ == View::GeminiBookmarks && DeletePage.contains(x, y)) return handleKey('d');
         if (Previous.contains(x, y)) return handleKey('q');
         if (Next.contains(x, y)) return handleKey('p');
@@ -946,6 +967,13 @@ void WebReader::drawCapsulePrompt(Adafruit_GFX& display) const
     display.print(change ? "Verify the new pin in Advanced." :
                   forget ? "" : "Trust saves the certificate pin.");
     if (!change) {
+        const auto& pin = forget ? draftCapsule_.pin : request_.capsule.pin;
+        display.setCursor(12, 190);
+        display.print("SHA-256");
+        for (unsigned i = 0; i < Gemini::PinBytes; ++i) {
+            if (i % 16 == 0) display.setCursor(12, 203 + (i / 16) * 13);
+            display.printf("%02x", static_cast<unsigned>(pin[i]));
+        }
         display.setCursor(12, 251);
         display.print(notice_);
         Ui::button(display, ConfirmDomain, forget ? "Forget" : "T Trust");
@@ -998,7 +1026,7 @@ void WebReader::draw(Adafruit_GFX& display) const
         display.setCursor(12, 251);
         display.print(notice_);
         Ui::button(display, Back, "Back");
-        Ui::button(display, CapsuleSetup, "G Advanced");
+        Ui::button(display, CapsuleSetup, "T Trust");
         Ui::button(display, Find, "U URL");
         Ui::button(display, SavedPages, "O Saved pages");
         Ui::button(display, GeminiBookmarksButton, "B Bookmarks");
@@ -1008,7 +1036,7 @@ void WebReader::draw(Adafruit_GFX& display) const
     if (view_ == View::OfflinePage) display.print("Offline copy");
     else if (view_ == View::Page || view_ == View::PageLinks) printTitle(display, livePage_->host, 35);
     else if (view_ == View::Domains) display.print("Web");
-    else if (view_ == View::GeminiBookmarks) display.print("Gemini");
+    else if (view_ == View::GeminiBookmarks || view_ == View::TrustedCapsules) display.print("Gemini");
     else if (editingCapsule()) display.print("Gemini Advanced");
     else if (view_ != View::Address || mode_ == Mode::Web) {
         display.print(view_ == View::Address ? "Web reader" : Wiki::Host);
@@ -1107,6 +1135,7 @@ void WebReader::draw(Adafruit_GFX& display) const
         display.print(view_ == View::Links ? "Related articles" : view_ == View::PageLinks ? "Page links" :
                       view_ == View::Domains ? "Approved custom domains" :
                       view_ == View::GeminiBookmarks ? "Bookmarks" :
+                      view_ == View::TrustedCapsules ? "Trusted capsules" :
                       view_ == View::Results ? "Search results" : "Choose an article");
         const unsigned first = firstItem();
         for (unsigned i = first; i < std::min(first + ListRows, itemCount()); ++i) {
@@ -1122,10 +1151,12 @@ void WebReader::draw(Adafruit_GFX& display) const
         }
         display.setCursor(12, 251);
         display.print(*notice_ ? notice_ : !itemCount() && view_ == View::Domains ? "Enter a new domain using URL." :
-                      !itemCount() && view_ == View::GeminiBookmarks ? "Tap Bookmark on an open page." : "");
+                      !itemCount() && view_ == View::GeminiBookmarks ? "Tap Bookmark on an open page." :
+                      !itemCount() && view_ == View::TrustedCapsules ? "Open a URL to trust a capsule." : "");
         if (first) Ui::button(display, Previous, "Prev");
         if (first + ListRows < itemCount()) Ui::button(display, Next, "Next");
         if (view_ == View::GeminiBookmarks && itemCount()) Ui::button(display, DeletePage, "D Remove");
+        if (view_ == View::TrustedCapsules) Ui::button(display, Find, "G Setup");
         if ((view_ == View::Bookmarks || view_ == View::Results) && (!running_ || request_.cancelled.load())) {
             Ui::button(display, Url, "U URL");
             Ui::button(display, Find, "Find");
@@ -1142,6 +1173,7 @@ void WebReader::draw(Adafruit_GFX& display) const
                   editingCapsule() ? "Enter Continue" :
                   view_ == View::Domains ? "W/S Select  Enter Remove" :
                   view_ == View::GeminiBookmarks ? "W/S Select  Enter Open  D Remove" :
+                  view_ == View::TrustedCapsules ? "Enter View/Forget   G Setup" :
                   editing() ? "Enter Search" : "W/S Select  Enter Open  Del Back");
 }
 
@@ -1169,6 +1201,8 @@ void WebReader::printStatus() const
     } else if (view_ == View::GeminiHome) {
         Serial.printf("Gemini | Home | Capsule: %s\n", !trustStoreReady_ ? "storage unavailable" :
                       trustedCapsules_.first() ? "configured" : "not set");
+    } else if (view_ == View::TrustedCapsules) {
+        Serial.printf("Gemini | Trust | Items: %u | %s\n", itemCount(), notice_);
     } else if (view_ == View::GeminiBookmarks || view_ == View::RemoveBookmark) {
         Serial.printf("Gemini | %s | Items: %u | %s\n",
                       view_ == View::GeminiBookmarks ? "Bookmarks" : "Remove bookmark",

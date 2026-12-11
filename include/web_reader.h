@@ -23,7 +23,6 @@ public:
     bool handleKeyboard(Keypad::Key key, bool shifted);
     bool handleTap(int x, int y);
     bool editing() const { return view_ == View::Search || view_ == View::Address || editingCapsule(); }
-    bool awaitingCapsuleTrust() const { return view_ == View::TrustCapsule; }
     void draw(Adafruit_GFX& display) const;
     void printStatus() const;
     bool takeRedraw();
@@ -32,7 +31,7 @@ private:
     enum class View {
         Bookmarks, Search, Results, Article, Links, Address, Page, GeminiHome, CapsuleHost, CapsulePin,
         OfflineList, OfflinePage, OfflineDelete, PageLinks, ApproveDomain, Domains, ForgetDomain,
-        TrustCapsule, ChangedCertificate, ForgetCapsule, GeminiBookmarks, RemoveBookmark
+        TrustCapsule, ChangedCertificate, ForgetCapsule, TrustedCapsules, GeminiBookmarks, RemoveBookmark
     };
     enum class Keyboard { Letters, Symbols, Extra };
     enum class RequestKind { Article, Search, Page, Gemini, ProbeCapsule };
@@ -105,6 +104,8 @@ private:
     View searchOrigin_ = View::Bookmarks;
     View addressOrigin_ = View::Bookmarks;
     View approvalOrigin_ = View::Bookmarks;
+    View capsuleOrigin_ = View::GeminiHome;
+    View forgetCapsuleOrigin_ = View::CapsuleHost;
     View pageOrigin_ = View::Address;
     Wiki::Article article_;
     Wiki::SearchResults results_;

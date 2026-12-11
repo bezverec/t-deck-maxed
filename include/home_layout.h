@@ -11,13 +11,13 @@ enum class App : uint8_t {
     Phone = 'y', Clock = 't', Weather = 'o', Notepad = 'n', Calendar = 'b', Gemini = 'x'
 };
 
-constexpr std::array<App, 18> DefaultOrder{{
+constexpr std::array<App, 17> DefaultOrder{{
     App::Wifi, App::Settings, App::Diagnostics,
     App::Phone, App::Messages, App::Contacts,
     App::Clock, App::Calendar, App::Notepad,
-    App::Web, App::Gemini, App::Weather,
-    App::Radio, App::Recorder, App::Files,
-    App::Calculator, App::About, App::PowerOff,
+    App::Gemini, App::Weather, App::Radio,
+    App::Recorder, App::Files, App::Calculator,
+    App::About, App::PowerOff,
 }};
 constexpr int AppCount = DefaultOrder.size();
 }

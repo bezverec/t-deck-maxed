@@ -29,9 +29,9 @@ The default Home layout groups related apps in pages of three.
 | 1 | Wi-Fi, Settings, Diagnostics |
 | 2 | Phone, Messages, Contacts |
 | 3 | Clock, Calendar, Notepad |
-| 4 | Web, Gemini, Weather |
-| 5 | Internet Radio, Recorder, Files |
-| 6 | Calculator, About, Power off |
+| 4 | Gemini, Weather, Internet Radio |
+| 5 | Recorder, Files, Calculator |
+| 6 | About, Power off |
 
 Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. **Q/P** work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
 
@@ -120,7 +120,7 @@ Open and refresh **SMS** before exporting it to include recent deliveries. The e
 
 ## Web reader experiment
 
-Open **Web** from Home or press **E** after Wi-Fi connects and the clock synchronizes. If NTP is blocked, set the date and time in Settings first. Tap an article, or use **W/S** and **Enter**. Read with **Prev/Next** or **Q/P**. Open **Links** with a tap, **L**, or **Enter**, then choose a related article. **Back** or **Del** returns to the previous view or restores the previous article at its original page. Back also cancels a download. The reader keeps up to three previous articles in memory.
+Press **Shift + E** from Home to open the HTTPS reader after Wi-Fi connects and the clock synchronizes. If NTP is blocked, set the date and time in Settings first. Tap an article, or use **W/S** and **Enter**. Read with **Prev/Next** or **Q/P**. Open **Links** with a tap, **L**, or **Enter**, then choose a related article. **Back** or **Del** returns to the previous view or restores the previous article at its original page. Back also cancels a download. The reader keeps up to three previous articles in memory.
 
 Tap **Find** or press **F** on the bookmark or results list. Type the start of an article title on the keyboard without accents and press **Enter** or tap **Find**. Use **Del** to erase a character and **Back** or the left bezel button to leave the editor. Choose one of up to six results. **Back** from a result article restores the results list. [MediaWiki Prefixsearch API](https://www.mediawiki.org/wiki/API:Prefixsearch)
 
@@ -138,9 +138,9 @@ For a direct English Wikipedia article URL such as `https://en.wikipedia.org/wik
 
 ## Gemini experiment
 
-Open **Gemini** from its Home tile or press **X**, then choose **URL** or press **U** and enter the capsule address. The editor starts with `gemini://`. On the first visit, check the hostname and tap **Trust** or press **T**. The device saves the capsule's SHA-256 certificate fingerprint and opens the page. Trust on first use (TOFU) relies on the certificate seen on that first connection. Tap **Capsule address** for a shortcut to the first saved capsule. The physical keyboard uses the same controls as Web. IPv4 addresses can be used for local capsules.
+Open **Gemini** from its Home tile or press **E** or **X**, then choose **URL** or press **U** and enter the capsule address. The editor starts with `gemini://`. On the first visit, check the hostname and the SHA-256 fingerprint, then tap **Trust** or press **T**. The device saves the fingerprint and opens the page. Trust on first use (TOFU) relies on the certificate seen on that first connection. Tap **Capsule address** for a shortcut to the first saved capsule. The physical keyboard uses the same controls as Web. IPv4 addresses can be used for local capsules.
 
-The client uses TLS 1.2 over TCP port 1965. It checks the saved leaf fingerprint and certificate dates before sending the URL. If the certificate changes, the reader blocks the page and keeps the saved fingerprint. After verifying the new fingerprint independently, open **Advanced** or press **G**, enter the hostname and enter the verified SHA-256 fingerprint. The editor accepts 64 hexadecimal digits, with or without colons. To remove an entry, enter its hostname in **Advanced**, choose **Forget pin** or press **Mic**, then confirm. The device stores up to 12 capsule pins and retains the manually configured pin from previous versions.
+The client uses TLS 1.2 over TCP port 1965. It checks the saved leaf fingerprint and certificate dates before sending the URL. If the certificate changes, the reader blocks the page and keeps the saved fingerprint. On the start screen, **Trust** lists saved capsules. Select one to view its fingerprint and optionally confirm **Forget**. After verifying a replacement fingerprint independently, choose **G Setup** or press **G** and enter the hostname and verified SHA-256 fingerprint. The editor accepts 64 hexadecimal digits, with or without colons. The device stores up to 12 capsule pins.
 
 On a Gemtext page, tap **Links** or press **L** or **Enter**, then select a Gemini link by touch or with **W/S** and **Enter**. Use **Q/P** to page through the list. Relative links resolve against the loaded page and links to a new capsule use the same trust prompt as a typed address. **Back** or **Del** restores the previous page at its original reading position. The reader keeps up to three previous pages in memory.
 
@@ -174,7 +174,7 @@ Reactions appear below their original messages and do not increase the unread co
 
 The default public profile is **EU_868**, **MediumFast**, **869.525 MHz** (automatic slot or explicit slot 1), with the standard public key `AQ==`. Additional presets are **ShortFast**, **ShortSlow**, **MediumSlow**, **LongFast**, **LongMod**, and **LongSlow**. **Frequency slot** supports **Auto** and the valid numbered slots for the selected preset. Match both the preset and frequency slot to the other node. [Meshtastic radio settings](https://meshtastic.org/docs/overview/radio-settings/) · [Channel settings](https://meshtastic.org/docs/configuration/radio/channels/)
 
-To join a private group, open **Settings → LoRa → Private channel**, or press **C** in LoRa settings. Choose **Configure**, enter the channel name exactly as it appears on the other node, and enter its shared 16-byte or 32-byte key as Base64 or hexadecimal. Use a randomly generated key from your Meshtastic group. Configure the other node's channel as **Secondary**, match its region, modem preset and RF slot, and set **Use AEAD** to **Off** for AES-CTR compatibility. Both channels use the same radio profile. [Meshtastic channel configuration](https://meshtastic.org/docs/configuration/radio/channels/)
+To join a private group, open **Settings → LoRa → Private channel**, or press **C** in LoRa settings. Choose **Configure**, enter the channel name exactly as it appears on the other node, and enter its shared 16-byte or 32-byte key as Base64 or hexadecimal. The last typed character is briefly visible. Tap **Show** or press **Mic** to reveal the key you are entering, then use **Hide** to mask it again. Use a randomly generated key from your Meshtastic group. Configure the other node's channel as **Secondary**, match its region, modem preset and RF slot, and set **Use AEAD** to **Off** for AES-CTR compatibility. Both channels use the same radio profile. [Meshtastic channel configuration](https://meshtastic.org/docs/configuration/radio/channels/)
 
 In the LoRa composer, tap **Channel** or press **Mic** to switch between the public channel and the configured private channel. The destination appears above the message. Private group texts and reactions use the secondary key. Received private texts stay in the local inbox and are omitted from lock previews and microSD exports. Use **Remove** in Private channel settings to remove its key.
 
