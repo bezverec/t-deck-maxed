@@ -50,6 +50,20 @@ jobs:
       - name: Build firmware
         run: |
           python -m pip install platformio==6.2.0
+          # The registry archive for TinyXML2 11.0.0 includes a nonportable
+          # Python virtualenv. Use only its verified library files.
+          if grep -Fqx '    sepastian/tinyxml2 @ 11.0.0' firmware/platformio.ini; then
+            python - <<'PY'
+          from platformio.package.download import FileDownloader
+
+          url = "https://dl.registry.platformio.org/download/sepastian/library/tinyxml2/11.0.0/tinyxml2-11.0.0.tar.gz"
+          FileDownloader(url).start(with_progress=False)
+          PY
+            printf '%s  %s\n' 718c432a28bfacefbd1fef69b7178002abd957ebc3e62e2384bb5bec9df3118e tinyxml2-11.0.0.tar.gz | sha256sum -c
+            mkdir -p firmware/lib/tinyxml2
+            tar -xzf tinyxml2-11.0.0.tar.gz -C firmware/lib/tinyxml2 library.json tinyxml2.cpp tinyxml2.h
+            sed -i '\|^    sepastian/tinyxml2 @ 11\.0\.0$|d' firmware/platformio.ini
+          fi
           python -m platformio run --project-dir firmware -e t-deck-max
 
       - name: Package images
