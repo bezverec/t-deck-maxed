@@ -52,18 +52,35 @@ jobs:
           python -m pip install platformio==6.2.0
           # The registry archive for TinyXML2 11.0.0 includes a nonportable
           # Python virtualenv. Use only its verified library files.
-          if grep -Fqx '    sepastian/tinyxml2 @ 11.0.0' firmware/platformio.ini; then
-            python - <<'PY'
+          python - <<'PY'
+          import hashlib
+          import tarfile
+          from pathlib import Path
+
           from platformio.package.download import FileDownloader
 
-          url = "https://dl.registry.platformio.org/download/sepastian/library/tinyxml2/11.0.0/tinyxml2-11.0.0.tar.gz"
-          FileDownloader(url).start(with_progress=False)
+          project = Path("firmware/platformio.ini")
+          lines = project.read_text(encoding="utf-8").splitlines(keepends=True)
+          retained = [line for line in lines if "".join(line.split()) != "sepastian/tinyxml2@11.0.0"]
+          if len(retained) != len(lines):
+              url = "https://dl.registry.platformio.org/download/sepastian/library/tinyxml2/11.0.0/tinyxml2-11.0.0.tar.gz"
+              download = FileDownloader(url)
+              download.start(with_progress=False)
+              archive = Path(download.get_filepath())
+              expected = "718c432a28bfacefbd1fef69b7178002abd957ebc3e62e2384bb5bec9df3118e"
+              if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
+                  raise SystemExit("TinyXML2 archive checksum mismatch")
+              library = Path("firmware/lib/tinyxml2")
+              library.mkdir(parents=True, exist_ok=True)
+              with tarfile.open(archive, "r:gz") as package:
+                  for name in ("library.json", "tinyxml2.cpp", "tinyxml2.h"):
+                      member = package.getmember(name)
+                      if not member.isfile():
+                          raise SystemExit(f"TinyXML2 archive did not contain a regular file for {name}")
+                      with package.extractfile(member) as contents:
+                          (library / name).write_bytes(contents.read())
+              project.write_text("".join(retained), encoding="utf-8")
           PY
-            printf '%s  %s\n' 718c432a28bfacefbd1fef69b7178002abd957ebc3e62e2384bb5bec9df3118e tinyxml2-11.0.0.tar.gz | sha256sum -c
-            mkdir -p firmware/lib/tinyxml2
-            tar -xzf tinyxml2-11.0.0.tar.gz -C firmware/lib/tinyxml2 library.json tinyxml2.cpp tinyxml2.h
-            sed -i '\|^    sepastian/tinyxml2 @ 11\.0\.0$|d' firmware/platformio.ini
-          fi
           python -m platformio run --project-dir firmware -e t-deck-max
 
       - name: Package images
