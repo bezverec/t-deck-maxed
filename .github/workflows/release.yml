@@ -32,18 +32,16 @@ jobs:
           fi
           printf 'tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Check out release tooling
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          path: release-tools
-          persist-credentials: false
-
-      - name: Check out firmware tag
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: refs/tags/${{ steps.release.outputs.tag }}
-          path: firmware
-          persist-credentials: false
+      - name: Download release tooling and tagged source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          mkdir release-tools firmware
+          gh api "repos/$GH_REPO/tarball/$GITHUB_SHA" | tar -xz --strip-components=1 -C release-tools
+          gh api "repos/$GH_REPO/tarball/refs/tags/$RELEASE_TAG" | tar -xz --strip-components=1 -C firmware
 
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
