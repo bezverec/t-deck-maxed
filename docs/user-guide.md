@@ -2,6 +2,8 @@
 
 The top bar shows icons and counts for missed calls, unread SMS, unread LoRa messages, and pending reminders. Tap a call or message icon on Home to open its app. Tap the bell while unlocked to open **Reminders**. The right side shows Wi-Fi, battery level, and an external power symbol. `--%` appears if the battery reading is unavailable. USB serial `b` reports the counts and the charger state.
 
+If the battery gauge uses the default 3,000 mAh profile, leave the T-Deck connected until charging completes. The firmware saves the measured full-charge reference and uses it to calculate the displayed percentage. USB serial `b` shows the raw gauge percentage and the saved reference.
+
 Open **Settings → Notifications** for separate **Calls**, **SMS**, and **LoRa** profiles. Each profile saves its own vibration switch and one of **Silent**, **Beep**, **Chime**, or **Melody**. All three profiles start silent with vibration off. The **T Test** button plays the selected profile locally. Alerts use the volume and speaker or headphone setting under **Audio**. Call alerts repeat while ringing and stop when the call is answered, declined, or ended. SMS and LoRa alerts play once per reception and work on the **Normal** lock screen. Message sounds use the audio output when it is free.
 
 ## Date and time
