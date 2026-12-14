@@ -17,6 +17,7 @@
 
 #include "audio_codec.h"
 #include "audio_menu.h"
+#include "battery_history.h"
 #include "board_io.h"
 #include "board_pins.h"
 #include "calculator.h"
@@ -91,7 +92,7 @@ ExportMenu exportMenu(phoneHistory, smsMenu);
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
                     Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
                     ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, Sms, PowerOff, Clock, Locked, Notifications,
-                    Messages, Weather, Notepad, Calendar, Reminders, Export, Gemini, DisplayTest };
+                    Messages, Weather, Notepad, Calendar, Reminders, Export, Gemini, DisplayTest, BatteryLog };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 enum class PowerOffChoice { Cancel, Confirm, Shutdown };
 Screen screen = Screen::Home;
@@ -119,7 +120,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.56.01";
+constexpr char FirmwareVersion[] = "v00.57.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -130,6 +131,11 @@ constexpr Ui::Rect RefreshButton{12, 246, 68, 34};
 constexpr Ui::Rect NetworkTestsButton{86, 246, 68, 34};
 constexpr Ui::Rect CellularButton{160, 246, 68, 34};
 constexpr Ui::Rect DisplayTestButton{160, 284, 68, 32};
+constexpr Ui::Rect BatteryLogButton{12, 284, 142, 32};
+constexpr Ui::Rect LogNewer{12, 244, 104, 32};
+constexpr Ui::Rect LogOlder{124, 244, 104, 32};
+constexpr Ui::Rect LogBack{12, 282, 104, 32};
+constexpr Ui::Rect LogLatest{124, 282, 104, 32};
 constexpr Ui::Rect CellularAuto{12, 208, 104, 35};
 constexpr Ui::Rect CellularLte{124, 208, 104, 35};
 constexpr Ui::Rect CellularBack{12, 266, 104, 35};
@@ -890,6 +896,7 @@ const char* screenName(Screen page)
     case Screen::Home: return "Home";
     case Screen::Wifi: return "Wi-Fi";
     case Screen::Diagnostics: return "Diagnostics";
+    case Screen::BatteryLog: return "Battery log";
     case Screen::NetworkDiagnostics: return "Network tests";
     case Screen::DisplayTest: return "Display test";
     case Screen::SimPin: return "Unlock SIM";
@@ -1308,6 +1315,7 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawFastVLine(x, y - 15, 16, GxEPD_BLACK);
         break;
     case Screen::Home:
+    case Screen::BatteryLog:
     case Screen::DisplayTest:
     case Screen::NetworkDiagnostics:
     case Screen::Ntp:
@@ -1580,13 +1588,59 @@ void drawDiagnostics()
         display.printf("Longitude:  %.5f", displayedGps.longitudeE5 / 100000.0);
     }
     drawLine(232, String("Time: ") + DeviceClock::sourceLabel(displayedClock.source));
-    Ui::button(display, RefreshButton, "Run tests");
-    Ui::button(display, NetworkTestsButton, "Network");
+    Ui::button(display, RefreshButton, "R Tests");
+    Ui::button(display, NetworkTestsButton, "C Network");
     const bool pinRequired = diagnostics.sim == "SIM PIN";
-    Ui::button(display, CellularButton, pinRequired ? "Unlock SIM" : "Cellular");
-    drawLine(287, CardRecordings::mounted() ? "microSD: Mounted" : "microSD: Unavailable");
-    drawLine(305, pinRequired ? "R Tests C Net S SIM" : "R Tests C Net L LTE");
+    Ui::button(display, CellularButton, pinRequired ? "S Unlock" : "L Cellular");
+    display.setCursor(160, 232);
+    display.print(CardRecordings::mounted() ? "microSD: OK" : "No microSD");
+    Ui::button(display, BatteryLogButton, "B Battery history");
     Ui::button(display, DisplayTestButton, "V Display");
+}
+
+void drawBatteryLog()
+{
+    const auto& page = BatteryHistory::page();
+    display.setTextSize(1);
+    drawLine(45, BatteryHistory::status());
+    display.setCursor(162, 45);
+    display.print("Every 5 min");
+    if (!page.count) {
+        drawLine(113, "No readings to show.");
+        drawLine(131, "Check microSD and tap Latest.");
+    }
+    for (unsigned i = 0; i < page.count; ++i) {
+        const int y = 63 + i * 30;
+        display.drawFastHLine(12, y - 5, 216, GxEPD_BLACK);
+        if (!page.rows[i][0]) {
+            drawLine(y, "Incomplete sample");
+            continue;
+        }
+        char row[BatteryHistory::RowSize];
+        strcpy(row, page.rows[i]);
+        char* rest = row;
+        const char* field[9];
+        for (auto& f : field) {
+            const char* value = strsep(&rest, ",");
+            f = value && *value ? value : "--";
+        }
+        const time_t utc = strtoll(field[0], nullptr, 10);
+        tm local{};
+        char stamp[18];
+        if (utc > 0 && localtime_r(&utc, &local)) {
+            strftime(stamp, sizeof(stamp), "%d.%m.%y %H:%M", &local);
+        } else {
+            snprintf(stamp, sizeof(stamp), "Up %.10s s", field[1]);
+        }
+        display.setCursor(12, y);
+        display.printf("%-16s %-9.9s %5.5s%%", stamp, field[2], field[6]);
+        display.setCursor(12, y + 12);
+        display.printf("%5.5s mV  %6.6s mA  %5.5s mAh", field[3], field[4], field[5]);
+    }
+    if (page.newer) Ui::button(display, LogNewer, "Q Newer");
+    if (page.older) Ui::button(display, LogOlder, "P Older");
+    Ui::button(display, LogBack, "Del Back");
+    Ui::button(display, LogLatest, "R Latest");
 }
 
 void drawCellular()
@@ -1720,6 +1774,7 @@ void renderIfNeeded()
             case Screen::Messages: drawMessages(); break;
             case Screen::Wifi: wifi.draw(display); break;
             case Screen::Diagnostics: drawDiagnostics(); break;
+            case Screen::BatteryLog: drawBatteryLog(); break;
             case Screen::NetworkDiagnostics: networkDiagnostics.draw(display); break;
             case Screen::DisplayTest: displayTest.draw(display); break;
             case Screen::SimPin: simPinMenu.draw(display); break;
@@ -2015,6 +2070,7 @@ void sleepWhileLocked()
     }
 
     int64_t untilWake = (60 - displayedClock.second) * 1000000LL;
+    untilWake = std::min(untilWake, BatteryHistory::deadline() - esp_timer_get_time());
     if (const int64_t deadline = clockTools.countdownDeadline()) {
         untilWake = std::min(untilWake, deadline - esp_timer_get_time());
     }
@@ -2164,6 +2220,9 @@ void showScreen(Screen next, InputSource source)
         webReader.open(next == Screen::Gemini ? WebReader::Mode::Gemini : WebReader::Mode::Web);
     } else if (next == Screen::NetworkDiagnostics) {
         networkDiagnostics.open();
+    } else if (next == Screen::BatteryLog) {
+        CardRecordings::mount();
+        BatteryHistory::load();
     } else if (next == Screen::Cellular) {
         cellularRefreshPending = true;
     } else if (next == Screen::SimPin) {
@@ -2905,6 +2964,17 @@ void handleKey(Keypad::Key key, InputSource source)
         }
         return;
     }
+    if (screen == Screen::BatteryLog) {
+        if (ch == Keypad::Delete || ch == 27) {
+            showScreen(Screen::Diagnostics, source);
+        } else if (ch == 'q' || ch == 'p' || ch == 'r' || ch == Keypad::Enter) {
+            if (ch == 'r' || ch == Keypad::Enter) CardRecordings::mount();
+            BatteryHistory::load(ch == 'q' ? BatteryHistory::Direction::Newer :
+                                 ch == 'p' ? BatteryHistory::Direction::Older : BatteryHistory::Direction::Latest);
+            redraw = true;
+        }
+        return;
+    }
     if (screen == Screen::DisplayTest) {
         if (ch == Keypad::Delete || ch == 27) {
             showScreen(Screen::Diagnostics, source);
@@ -3059,6 +3129,8 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::NetworkDiagnostics, source);
         } else if (ch == 'v') {
             showScreen(Screen::DisplayTest, source);
+        } else if (ch == 'b') {
+            showScreen(Screen::BatteryLog, source);
         } else if (ch == 's' && diagnostics.sim == "SIM PIN") {
             showScreen(Screen::SimPin, source);
         } else if (ch == 'l') {
@@ -3287,9 +3359,17 @@ void handleTouch()
             showScreen(Screen::NetworkDiagnostics, InputSource::Touch);
         } else if (DisplayTestButton.contains(touch.x, touch.y)) {
             showScreen(Screen::DisplayTest, InputSource::Touch);
+        } else if (BatteryLogButton.contains(touch.x, touch.y)) {
+            showScreen(Screen::BatteryLog, InputSource::Touch);
         } else if (CellularButton.contains(touch.x, touch.y)) {
             showScreen(diagnostics.sim == "SIM PIN" ? Screen::SimPin : Screen::Cellular, InputSource::Touch);
         }
+        break;
+    case Screen::BatteryLog:
+        if (LogBack.contains(touch.x, touch.y)) handleKey({Keypad::Delete, 0, 0}, InputSource::Touch);
+        else if (LogLatest.contains(touch.x, touch.y)) handleKey({'r', 0, 0}, InputSource::Touch);
+        else if (LogNewer.contains(touch.x, touch.y)) handleKey({'q', 0, 0}, InputSource::Touch);
+        else if (LogOlder.contains(touch.x, touch.y)) handleKey({'p', 0, 0}, InputSource::Touch);
         break;
     case Screen::DisplayTest:
         if (displayTest.backButton().contains(touch.x, touch.y)) showScreen(Screen::Diagnostics, InputSource::Touch);
@@ -3413,6 +3493,9 @@ void pollInputs()
             printCellularDetails();
         } else if (screen == Screen::SimPin || (screen == Screen::Diagnostics && ch == 's')) {
             handleKey({static_cast<char>(ch), 0, 0}, InputSource::Usb);
+        } else if (screen == Screen::BatteryLog || (screen == Screen::Diagnostics && raw == 'B')) {
+            if (ch == '?') BatteryHistory::report();
+            else if (ch > 0) handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
         } else if (screen == Screen::DisplayTest || (screen == Screen::Diagnostics && ch == 'v')) {
             if (ch == '?') displayTest.report();
             else if (ch > 0) handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
@@ -3696,7 +3779,17 @@ void loop()
         updateLteDiagnostics();
     }
     updateClockDisplay();
-    updateStatusBar();
+    const int64_t nowUs = esp_timer_get_time();
+    const bool logDue = nowUs >= BatteryHistory::deadline();
+    updateStatusBar(logDue);
+    if (logDue) {
+        // SD shares SPI with e-paper and LoRa. Only access it here, outside BUSY callbacks.
+        BatteryHistory::sample(nowUs, DeviceClock::utcNow(), power);
+        if (screen == Screen::BatteryLog && !BatteryHistory::page().newer) {
+            BatteryHistory::load();
+            redraw = true;
+        }
+    }
     renderIfNeeded();
     MeshRadio::flushInbox();
     sleepWhileLocked();

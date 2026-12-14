@@ -7,6 +7,7 @@
    - Files can export contacts, call history, and the received SMS and LoRa inboxes. Consider an opt-in microSD storage option, import, and export for notes and calendar events.
    - Add shared microSD storage for apps that need extra capacity or offline data. Enable it per app, keep essential settings in internal flash, and report when a configured card is missing.
 3. Power and field testing. Measure battery use while locked and verify GPS and GPS time sync outdoors.
+   - Use **Diagnostics → B Battery history** and the five-minute samples in `/battery.csv` to compare discharge in Normal and Power saver locks. Check elapsed time and remaining charge across a full cycle away from USB.
    - Plan the locked power policy alongside incoming LoRa messages and cellular calls. In normal mode, keep the LoRa receiver listening and the cellular modem registered when those services are enabled. Verify on hardware that a LoRa receive interrupt and the modem's ring indication can wake the ESP32 and deliver an alert while the keypad stays locked. Keep the processor awake for an enabled service until that wake path passes testing.
    - Lock mode now offers **Normal** and **Power saver**. LoRa can stay online in **Normal**. Extend the mode status when cellular reception is added.
    - Settings can power off GPS independently and pause it while locked in **Normal**. Compare battery use with GPS on and off during a Normal lock.

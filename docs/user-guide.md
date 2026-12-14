@@ -262,7 +262,24 @@ The three buttons below the display are **Back** on the left, **Home** in the mi
 
 ## Hardware diagnostics
 
-Open Diagnostics from Home or press **D** from the Wi-Fi list or IP screen. Press **Enter**, **Del**, or **H** to return home. Tap **Run tests**, press **R** in diagnostics, or send `r` over USB serial to run the tests again. Sending `r` also triggers a Wi-Fi scan when the network list is open.
+Open Diagnostics from Home or press **D** from the Wi-Fi list or IP screen. Press **Enter**, **Del**, or **H** to return home. Tap **R Tests**, press **R** in diagnostics, or send `r` over USB serial to run the tests again. Sending `r` also triggers a Wi-Fi scan when the network list is open.
+
+### Battery history
+
+Open **Diagnostics → B Battery history** to see six readings at a time, newest first. Tap **P Older** or **Q Newer** to change pages, or press the corresponding key. **R Latest** and **Enter** reload the latest readings. **Del** returns to Diagnostics.
+
+With microSD mounted, the device appends a reading to `/battery.csv` at startup and every five minutes while running. The timer stays active in both lock modes. Logging while locked still needs field testing. The latest page refreshes after a sample. Older pages stay in place while you read. Logging continues across restarts in the same file. Without a card, missed readings are skipped. Use **Files → Rescan** after inserting a card. If the file has an unfamiliar header, move it to a different name on a computer before trying again.
+
+To study discharge, filter the CSV to rows with `power` set to `Battery`. The other rows distinguish charging, completed charging, external power and unknown status. Each row includes the following measurements.
+
+| CSV fields | Meaning |
+|---|---|
+| `utc_s`, `uptime_s` | Unix time in seconds and elapsed seconds since boot. With no clock set, UTC is zero and the screen shows uptime. The five-minute timer is independent of wall-clock changes. |
+| `voltage_mV`, `current_mA` | Battery voltage and signed average current from the gauge. |
+| `remaining_mAh`, `percent` | Remaining charge and the percentage calculated for the status bar. |
+| `gauge_percent`, `reference_mAh` | Raw gauge percentage and the calibration reference used for this reading. |
+
+Unavailable measurements have empty CSV fields and appear as `--` on screen. Over USB, send `d` from Home, then uppercase `B` and `?` to inspect the current page. Send `r?` to read the latest samples from the card. Lowercase `b` in Diagnostics still prints the live battery reading.
 
 ### Display test
 
@@ -274,7 +291,7 @@ The results show the full refresh time and the average and slowest of five parti
 
 - **A7682E modem.** Checks `AT` and reads the SIM state with `AT+CPIN?`. It retries if the modem reports that the SIM is unreadable or busy during startup. A missing SIM appears as `SIM: Not inserted` and `LTE: SIM required`. A locked card reports `SIM PIN`. With a ready SIM, `AT+CEREG?` reports LTE registration.
 
-When Diagnostics shows `SIM PIN`, tap **Unlock SIM** or press **S**. Use the touch keypad or the keyboard's number symbols, then tap **Unlock** or press **Enter**. The editor masks the digits. Each confirmation sends one attempt, and the PIN is cleared on submission or exit. The PIN stays out of storage and USB serial. After a successful unlock, Diagnostics shows `SIM: READY` and updates LTE registration while the screen is open. The modem stays powered in Normal mode. Power saver lock or Power off shuts it down, so a PIN-protected SIM needs unlocking again the next time it powers on.
+When Diagnostics shows `SIM PIN`, tap **S Unlock** or press **S**. Use the touch keypad or the keyboard's number symbols, then tap **Unlock** or press **Enter**. The editor masks the digits. Each confirmation sends one attempt, and the PIN is cleared on submission or exit. The PIN stays out of storage and USB serial. After a successful unlock, Diagnostics shows `SIM: READY` and updates LTE registration while the screen is open. The modem stays powered in Normal mode. Power saver lock or Power off shuts it down, so a PIN-protected SIM needs unlocking again the next time it powers on.
 
 Diagnostics shows the current radio technology alongside LTE registration so an active 2G connection is visible even when LTE is unavailable. With a ready SIM, send `m` over USB while Diagnostics is open to read the modem's signal, network preference, band mask, operator selection mode, and last extended error. This check also reads both LTE and circuit-switched registration. A transition to `Registration denied` automatically logs the modem's extended error when available.
 
