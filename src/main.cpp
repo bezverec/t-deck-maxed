@@ -117,7 +117,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.53.01";
+constexpr char FirmwareVersion[] = "v00.53.02";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -802,6 +802,13 @@ const char* chargeLabel()
     return "Power ?";
 }
 
+// Four characters fit beside the charging symbol. At zero or without a
+// percentage, show the measured voltage without inferring charge from it.
+int headerDecivolts(const PowerStatus& sample)
+{
+    return sample.batteryPercent <= 0 && sample.voltageMv >= 0 ? (sample.voltageMv + 50) / 100 : -1;
+}
+
 void updateStatusBar(bool readPowerNow = false)
 {
     const std::array<unsigned, 4> notifications{
@@ -826,14 +833,24 @@ void updateStatusBar(bool readPowerNow = false)
     if (readPowerNow || millis() - lastPowerRead >= PowerReadIntervalMs) {
         lastPowerRead = millis();
         const PowerStatus sample = readPowerStatus();
-        headerRedraw |= power.batteryPercent != sample.batteryPercent || power.charge != sample.charge;
+        const bool changed = power.batteryPercent != sample.batteryPercent || power.charge != sample.charge;
+        headerRedraw |= changed || headerDecivolts(power) != headerDecivolts(sample);
+        if (screen == Screen::Diagnostics) {
+            redraw |= changed || power.voltageMv != sample.voltageMv || power.gaugePercent != sample.gaugePercent ||
+                      power.currentKnown != sample.currentKnown || power.averageCurrentMa != sample.averageCurrentMa ||
+                      power.remainingMah != sample.remainingMah || power.fullChargeMah != sample.fullChargeMah ||
+                      power.designMah != sample.designMah || power.fullReferenceMah != sample.fullReferenceMah;
+        }
         power = sample;
     }
 }
 
 void batteryLabel(char* text, size_t size)
 {
-    if (power.batteryPercent < 0) {
+    const int decivolts = headerDecivolts(power);
+    if (decivolts >= 0) {
+        snprintf(text, size, "%d.%dV", decivolts / 10, decivolts % 10);
+    } else if (power.batteryPercent < 0) {
         snprintf(text, size, "--%%");
     } else {
         snprintf(text, size, "%d%%", power.batteryPercent);
@@ -1520,6 +1537,11 @@ void printMessagesStatus()
                   smsMenu.unreadCount(), MeshRadio::unreadCount(), selectedInbox == Screen::Sms ? "SMS" : "LoRa");
 }
 
+String batteryValue(int value)
+{
+    return value < 0 ? String("--") : String(value);
+}
+
 void drawDiagnostics()
 {
     display.setTextSize(1);
@@ -1528,21 +1550,23 @@ void drawDiagnostics()
     drawLine(74, "LTE: " + diagnostics.lte);
     drawLine(86, String("Radio: ") + diagnostics.radio);
     drawLine(100, String("LoRa: ") + MeshRadio::status());
-    if (power.currentKnown) {
-        display.setCursor(12, 116);
-        display.printf("Battery avg: %+d mA", power.averageCurrentMa);
-        if (power.remainingMah >= 0) {
-            display.printf("  %d mAh", power.remainingMah);
-        }
-    } else {
-        drawLine(116, "Battery gauge unavailable");
-    }
-    display.drawFastHLine(12, 135, display.width() - 24, GxEPD_BLACK);
-    drawLine(149, String("GPS: ") + Gps::label(displayedGps.state));
+    display.setCursor(12, 115);
+    display.print("Battery: ");
+    if (power.voltageMv >= 0) display.printf("%d.%03d V", power.voltageMv / 1000, power.voltageMv % 1000);
+    else display.print("-- V");
+    display.setCursor(126, 115);
+    if (power.currentKnown) display.printf("Avg: %+d mA", power.averageCurrentMa);
+    else display.print("Avg: -- mA");
+    drawLine(127, "Gauge: " + batteryValue(power.gaugePercent) + "%   Left: " + batteryValue(power.remainingMah) + " mAh");
+    drawLine(139, "Full: " + batteryValue(power.fullChargeMah) + "   Design: " + batteryValue(power.designMah) + " mAh");
+    drawLine(151, "MAXed ref: " + batteryValue(power.fullReferenceMah > 0 ? power.fullReferenceMah : -1) +
+                  " mAh   " + chargeLabel());
+    display.drawFastHLine(12, 163, display.width() - 24, GxEPD_BLACK);
+    drawLine(169, String("GPS: ") + Gps::label(displayedGps.state));
     if (displayedGps.state == Gps::State::Acquiring || displayedGps.state == Gps::State::Fixed) {
-        drawLine(169, "Satellites used: " + String(displayedGps.satellites));
+        drawLine(181, "Satellites used: " + String(displayedGps.satellites));
     } else {
-        drawLine(169, "Satellites used: --");
+        drawLine(181, "Satellites used: --");
     }
     if (displayedGps.state == Gps::State::Fixed) {
         display.setCursor(12, 194);
@@ -3403,17 +3427,15 @@ void pollInputs()
         } else if (ch == 'b') {
             updateStatusBar(true);
             printStatusBar();
-            if (power.currentKnown) {
-                Serial.printf("Battery gauge | Average: %+d mA", power.averageCurrentMa);
-                if (power.remainingMah >= 0) {
-                    Serial.printf(" | Remaining: %d mAh", power.remainingMah);
-                }
-                Serial.printf(" | Raw SoC: %d%%", power.gaugePercent);
-                if (power.fullReferenceMah > 0) {
-                    Serial.printf(" | Full reference: %d mAh", power.fullReferenceMah);
-                }
-                Serial.println();
-            }
+            Serial.print("Battery gauge | Average: ");
+            if (power.currentKnown) Serial.printf("%+d mA", power.averageCurrentMa);
+            else Serial.print("-- mA");
+            Serial.printf(" | Remaining: %s mAh | Raw SoC: %s%% | Full reference: %s mAh",
+                          batteryValue(power.remainingMah).c_str(), batteryValue(power.gaugePercent).c_str(),
+                          batteryValue(power.fullReferenceMah > 0 ? power.fullReferenceMah : -1).c_str());
+            Serial.printf(" | Voltage: %s mV | Full: %s mAh | Design: %s mAh | Level: %s%%\n",
+                          batteryValue(power.voltageMv).c_str(), batteryValue(power.fullChargeMah).c_str(),
+                          batteryValue(power.designMah).c_str(), batteryValue(power.batteryPercent).c_str());
         } else if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Ntp ||
                    screen == Screen::WeatherPlace) {
             if (ch == 'h' || ch == 'g' || ch == 'd' || ch == 'u' || ch == 'm' || ch == 'c' || ch == 'w' || ch == 's' ||

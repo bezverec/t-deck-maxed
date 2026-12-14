@@ -9,6 +9,7 @@
 namespace {
 constexpr uint8_t BatteryVoltage = 0x08;
 constexpr uint8_t RemainingCapacity = 0x10;
+constexpr uint8_t FullChargeCapacity = 0x12;
 constexpr uint8_t AverageCurrent = 0x14;
 constexpr uint8_t StateOfCharge = 0x2C;
 constexpr uint8_t DesignCapacity = 0x3C;
@@ -50,14 +51,14 @@ int loadFullReference()
     return validFullReference(capacityMah) ? capacityMah : 0;
 }
 
-void applyBatteryCalibration(PowerStatus& power, int voltageMv)
+void applyBatteryCalibration(PowerStatus& power)
 {
     static int fullReferenceMah = loadFullReference();
     static bool sampledFull = false;
 
     // A default BQ27220 profile can report about 55% after the charger has finished.
     if (power.charge != ChargeState::Complete) sampledFull = false;
-    if (!sampledFull && power.charge == ChargeState::Complete && voltageMv >= MinimumFullVoltageMv &&
+    if (!sampledFull && power.charge == ChargeState::Complete && power.voltageMv >= MinimumFullVoltageMv &&
         power.currentKnown && power.averageCurrentMa >= -FullCurrentLimitMa &&
         power.averageCurrentMa <= FullCurrentLimitMa && validFullReference(power.remainingMah)) {
         sampledFull = true;
@@ -74,8 +75,15 @@ void applyBatteryCalibration(PowerStatus& power, int voltageMv)
     power.batteryPercent = -1;
     if (fullReferenceMah > 0 && power.remainingMah >= 0) {
         const int percent = (100 * power.remainingMah + fullReferenceMah / 2) / fullReferenceMah;
-        power.batteryPercent = std::min(percent, 100);
+        // A small positive reserve must not round down to empty.
+        power.batteryPercent = power.remainingMah == 0 ? 0 : std::max(1, std::min(percent, 100));
     }
+}
+
+int readCapacity(uint8_t reg)
+{
+    const int value = BoardIO::readRegister(Board::FuelGaugeAddress, reg, 2);
+    return value >= 0 && value < UINT16_MAX ? value : -1;
 }
 }
 
@@ -83,16 +91,18 @@ PowerStatus readPowerStatus()
 {
     PowerStatus power;
     const int voltage = BoardIO::readRegister(Board::FuelGaugeAddress, BatteryVoltage, 2);
-    const int percent = BoardIO::readRegister(Board::FuelGaugeAddress, StateOfCharge, 2);
-    // Reject invalid cell measurements, including a zero reading from an unpowered pack.
-    if (voltage >= 2500 && voltage <= 4600 && percent >= 0 && percent <= 100) {
-        power.batteryPercent = percent;
-        power.gaugePercent = percent;
-        const int remaining = BoardIO::readRegister(Board::FuelGaugeAddress, RemainingCapacity, 2);
-        const int current = BoardIO::readRegister(Board::FuelGaugeAddress, AverageCurrent, 2);
-        if (remaining >= 0 && remaining < UINT16_MAX) {
-            power.remainingMah = remaining;
+    // Keep valid cell measurements visible even if a separate register read fails.
+    if (voltage >= 2500 && voltage <= 4600) {
+        power.voltageMv = voltage;
+        const int percent = BoardIO::readRegister(Board::FuelGaugeAddress, StateOfCharge, 2);
+        if (percent >= 0 && percent <= 100) {
+            power.gaugePercent = percent;
+            power.batteryPercent = percent;
         }
+        power.remainingMah = readCapacity(RemainingCapacity);
+        power.fullChargeMah = readCapacity(FullChargeCapacity);
+        power.designMah = readCapacity(DesignCapacity);
+        const int current = BoardIO::readRegister(Board::FuelGaugeAddress, AverageCurrent, 2);
         if (current >= 0) {
             power.averageCurrentMa = static_cast<int16_t>(current);
             power.currentKnown = true;
@@ -108,9 +118,8 @@ PowerStatus readPowerStatus()
             break;
         }
     }
-    if (power.gaugePercent >= 0 &&
-        BoardIO::readRegister(Board::FuelGaugeAddress, DesignCapacity, 2) == DefaultDesignMah) {
-        applyBatteryCalibration(power, voltage);
+    if (power.designMah == DefaultDesignMah) {
+        applyBatteryCalibration(power);
     }
     return power;
 }
