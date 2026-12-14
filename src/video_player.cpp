@@ -197,7 +197,9 @@ const char* VideoPlayer::update()
     if (!fill(ms / frameMs_)) return "Video read failed.";
     if (!reset_) {
         // Pick the frame expected when this refresh finishes. Never skip PCM.
-        const unsigned target = std::min(count_ - 1, (ms + (fullRefresh() ? 1200 : 500)) / frameMs_);
+        // Compensate for measured e-paper lag with 2 fps PCM playback.
+        const unsigned leadMs = (fullRefresh() ? 1200U : 500U) + (sound_ && fps_ == 2 ? 400U : 0U);
+        const unsigned target = std::min(count_ - 1, (ms + leadMs) / frameMs_);
         if (target > frame_) {
             skipped_ += target - frame_ - 1;
             frame_ = target;

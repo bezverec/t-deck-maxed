@@ -128,6 +128,8 @@ Copy the `.tmv` file to microSD and open the **V** entry in Files. Landscape cli
 
 Volume changes in steps of ten percentage points and shares the saved Audio setting. Silent clips hide the volume controls. The player buffers four seconds in PSRAM and follows the audio clock when sound is enabled. The screen flashes periodically for a full refresh. At 2 fps the player skips late pictures when the display cannot keep up. USB `?` reports the source rate, frame, audio sample position and skipped frames. At the end, compare the presented count and playback time for an uninterrupted run.
 
+Starting with v00.56.01, the player selects frames 400 ms further ahead when it follows the audio clock at 2 fps. This compensates for e-paper refresh time. Existing clips work without reconversion. Silent clips and 1 fps video keep their original timing.
+
 Both formats use a 16-byte little-endian header (`<4sHHII` for magic, width, height, frame count and audio rate). Each frame contains 9,600 bytes of row-major bitmap data, most significant bit first, with 1 for black. At 16,000 Hz, each bitmap is followed by signed 16-bit little-endian mono PCM. A rate of zero omits the audio.
 
 | Magic | Frame duration | PCM bytes per frame | MB per minute with audio |
