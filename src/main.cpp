@@ -45,6 +45,7 @@
 #include "power_status.h"
 #include "sim_pin_menu.h"
 #include "sms_menu.h"
+#include "storage_info.h"
 #include "touch_buttons.h"
 #include "ui_layout.h"
 #include "weather.h"
@@ -92,7 +93,7 @@ ExportMenu exportMenu(phoneHistory, smsMenu);
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
                     Files, Video, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
                     ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, Sms, PowerOff, Clock, Locked, Notifications,
-                    Messages, Weather, Notepad, Calendar, Reminders, Export, Gemini, DisplayTest, BatteryLog };
+                    Messages, Weather, Notepad, Calendar, Reminders, Export, Gemini, DisplayTest, BatteryLog, Storage };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 enum class PowerOffChoice { Cancel, Confirm, Shutdown };
 Screen screen = Screen::Home;
@@ -121,7 +122,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.60.00";
+constexpr char FirmwareVersion[] = "v00.61.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -132,7 +133,8 @@ constexpr Ui::Rect RefreshButton{12, 246, 68, 34};
 constexpr Ui::Rect NetworkTestsButton{86, 246, 68, 34};
 constexpr Ui::Rect CellularButton{160, 246, 68, 34};
 constexpr Ui::Rect DisplayTestButton{160, 284, 68, 32};
-constexpr Ui::Rect BatteryLogButton{12, 284, 142, 32};
+constexpr Ui::Rect BatteryLogButton{12, 284, 68, 32};
+constexpr Ui::Rect StorageButton{86, 284, 68, 32};
 constexpr Ui::Rect LogNewer{12, 244, 68, 32};
 constexpr Ui::Rect LogGraph{86, 244, 68, 32};
 constexpr Ui::Rect LogOlder{160, 244, 68, 32};
@@ -906,6 +908,7 @@ const char* screenName(Screen page)
     case Screen::Wifi: return "Wi-Fi";
     case Screen::Diagnostics: return "Diagnostics";
     case Screen::BatteryLog: return "Battery log";
+    case Screen::Storage: return "Storage";
     case Screen::NetworkDiagnostics: return "Network tests";
     case Screen::DisplayTest: return "Display test";
     case Screen::SimPin: return "Unlock SIM";
@@ -1139,7 +1142,7 @@ void drawConnectionStatus()
     display.drawRect(right - 16, 5, 15, 10, GxEPD_BLACK);
     display.drawFastVLine(right - 1, 8, 4, GxEPD_BLACK);
     if (power.batteryPercent >= 0) {
-        const int fill = (power.batteryPercent * 11 + 50) / 100;
+        const int fill = power.batteryPercent == 100 ? 11 : std::min(10, (power.batteryPercent * 11 + 50) / 100);
         if (fill) display.fillRect(right - 14, 7, fill, 6, GxEPD_BLACK);
     }
     if (power.charge == ChargeState::Charging || power.charge == ChargeState::Complete ||
@@ -1339,6 +1342,7 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawFastVLine(x, y - 15, 16, GxEPD_BLACK);
         break;
     case Screen::Home:
+    case Screen::Storage:
     case Screen::BatteryLog:
     case Screen::DisplayTest:
     case Screen::NetworkDiagnostics:
@@ -1618,7 +1622,8 @@ void drawDiagnostics()
     Ui::button(display, CellularButton, pinRequired ? "S Unlock" : "L Cellular");
     display.setCursor(160, 232);
     display.print(CardRecordings::mounted() ? "microSD: OK" : "No microSD");
-    Ui::button(display, BatteryLogButton, "B Battery history");
+    Ui::button(display, BatteryLogButton, "B Battery");
+    Ui::button(display, StorageButton, "K Storage");
     Ui::button(display, DisplayTestButton, "V Display");
 }
 
@@ -1900,6 +1905,11 @@ void renderIfNeeded()
             case Screen::Messages: drawMessages(); break;
             case Screen::Wifi: wifi.draw(display); break;
             case Screen::Diagnostics: drawDiagnostics(); break;
+            case Screen::Storage:
+                StorageInfo::draw(display);
+                Ui::button(display, LogBack, "Del Back");
+                Ui::button(display, LogLatest, "R Refresh");
+                break;
             case Screen::BatteryLog: drawBatteryLog(); break;
             case Screen::NetworkDiagnostics: networkDiagnostics.draw(display); break;
             case Screen::DisplayTest: displayTest.draw(display); break;
@@ -2349,6 +2359,8 @@ void showScreen(Screen next, InputSource source)
         webReader.open(next == Screen::Gemini ? WebReader::Mode::Gemini : WebReader::Mode::Web);
     } else if (next == Screen::NetworkDiagnostics) {
         networkDiagnostics.open();
+    } else if (next == Screen::Storage) {
+        StorageInfo::refresh();
     } else if (next == Screen::BatteryLog) {
         graphVisible = false;
         CardRecordings::mount();
@@ -3107,6 +3119,14 @@ void handleKey(Keypad::Key key, InputSource source)
         }
         return;
     }
+    if (screen == Screen::Storage) {
+        if (ch == Keypad::Delete || ch == 27) showScreen(Screen::Diagnostics, source);
+        else if (ch == 'r' || ch == Keypad::Enter) {
+            StorageInfo::refresh();
+            redraw = true;
+        }
+        return;
+    }
     if (screen == Screen::BatteryLog) {
         if (graphVisible) {
             if (ch == 'g' || ch == Keypad::Delete || ch == 27) {
@@ -3292,6 +3312,8 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::NetworkDiagnostics, source);
         } else if (ch == 'v') {
             showScreen(Screen::DisplayTest, source);
+        } else if (ch == 'k') {
+            showScreen(Screen::Storage, source);
         } else if (ch == 'b') {
             showScreen(Screen::BatteryLog, source);
         } else if (ch == 's' && diagnostics.sim == "SIM PIN") {
@@ -3524,11 +3546,17 @@ void handleTouch()
             showScreen(Screen::NetworkDiagnostics, InputSource::Touch);
         } else if (DisplayTestButton.contains(touch.x, touch.y)) {
             showScreen(Screen::DisplayTest, InputSource::Touch);
+        } else if (StorageButton.contains(touch.x, touch.y)) {
+            showScreen(Screen::Storage, InputSource::Touch);
         } else if (BatteryLogButton.contains(touch.x, touch.y)) {
             showScreen(Screen::BatteryLog, InputSource::Touch);
         } else if (CellularButton.contains(touch.x, touch.y)) {
             showScreen(diagnostics.sim == "SIM PIN" ? Screen::SimPin : Screen::Cellular, InputSource::Touch);
         }
+        break;
+    case Screen::Storage:
+        if (LogBack.contains(touch.x, touch.y)) handleKey({Keypad::Delete, 0, 0}, InputSource::Touch);
+        else if (LogLatest.contains(touch.x, touch.y)) handleKey({'r', 0, 0}, InputSource::Touch);
         break;
     case Screen::BatteryLog:
         if (graphVisible) {
@@ -3674,6 +3702,9 @@ void pollInputs()
             printCellularDetails();
         } else if (screen == Screen::SimPin || (screen == Screen::Diagnostics && ch == 's')) {
             handleKey({static_cast<char>(ch), 0, 0}, InputSource::Usb);
+        } else if (screen == Screen::Storage || (screen == Screen::Diagnostics && ch == 'k')) {
+            if (ch == '?') StorageInfo::report();
+            else if (ch > 0) handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
         } else if (screen == Screen::BatteryLog || (screen == Screen::Diagnostics && raw == 'B')) {
             if (ch == '?' && graphVisible) BatteryHistory::reportGraph();
             else if (ch == '?') BatteryHistory::report();

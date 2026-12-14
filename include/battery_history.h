@@ -7,6 +7,9 @@ namespace BatteryHistory {
 constexpr int64_t IntervalUs = 300LL * 1000000;
 constexpr unsigned PageSize = 6;
 constexpr unsigned RowSize = 96;
+constexpr unsigned MaxSamples = 30 * 24 * 12;
+constexpr char Path[] = "/sd/battery.csv";
+constexpr char BackupPath[] = "/sd/battery-v1.csv";
 
 struct Page {
     char rows[PageSize][RowSize] = {};

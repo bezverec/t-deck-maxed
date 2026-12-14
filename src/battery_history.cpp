@@ -2,17 +2,12 @@
 
 #include <Arduino.h>
 #include <algorithm>
-#include <errno.h>
-#include <fcntl.h>
 #include <string.h>
-#include <unistd.h>
+#include "battery_csv.h"
 #include "card_recordings.h"
 
 namespace BatteryHistory {
 namespace {
-constexpr char Path[] = "/sd/battery.csv";
-constexpr char Header[] = "utc_s,uptime_s,power,voltage_mV,current_mA,remaining_mAh,percent,gauge_percent,reference_mAh\n";
-constexpr long Start = sizeof(Header) - 1;
 int64_t nextUs = 0;
 Page current;
 Graph chart;
@@ -32,36 +27,6 @@ const char* source(ChargeState state)
     }
 }
 
-bool validHeader(int fd)
-{
-    char header[Start];
-    return lseek(fd, 0, SEEK_SET) == 0 && read(fd, header, Start) == Start &&
-           memcmp(header, Header, Start) == 0;
-}
-
-const char* appendRow(int fd, const char* row, size_t length)
-{
-    const long end = lseek(fd, 0, SEEK_END);
-    if (end < 0) return "SD seek failed";
-    if (!end) {
-        if (write(fd, Header, Start) != Start) return "SD header write failed";
-    } else {
-        if (!validHeader(fd)) return "Check battery.csv header";
-        char last;
-        if (lseek(fd, end - 1, SEEK_SET) != end - 1 || read(fd, &last, 1) != 1)
-            return "SD read failed";
-        // Isolate an interrupted write without modifying any previous bytes.
-        if (last != '\n' && write(fd, "\n", 1) != 1) return "SD write failed";
-    }
-    if (write(fd, row, length) != static_cast<ssize_t>(length) || fsync(fd) != 0)
-        return "SD write failed";
-    // Unsynchronised rows are only comparable within this boot and this file.
-    if (end != savedEnd) savedThisBoot = 0;
-    savedEnd = lseek(fd, 0, SEEK_CUR);
-    ++savedThisBoot;
-    return nullptr;
-}
-
 const char* save(int64_t nowUs, time_t utc, const PowerStatus& power)
 {
     if (!CardRecordings::mounted()) return nullptr;
@@ -76,60 +41,18 @@ const char* save(int64_t nowUs, time_t utc, const PowerStatus& power)
     value(4, power.gaugePercent, power.gaugePercent >= 0);
     value(5, power.fullReferenceMah, power.fullReferenceMah > 0);
     char row[RowSize];
-    const int n = snprintf(row, sizeof(row), "%lld,%lld,%s,%s,%s,%s,%s,%s,%s\n",
+    const int n = snprintf(row, sizeof(row), "%lld,%lld,%s,%s,%s,%s,%s,%s,%s",
                            static_cast<long long>(utc), static_cast<long long>(nowUs / 1000000),
                            source(power.charge), values[0], values[1], values[2], values[3], values[4], values[5]);
     if (n <= 0 || n >= static_cast<int>(sizeof(row))) return "Invalid battery sample";
-    const int fd = open(Path, O_RDWR | O_CREAT | O_APPEND, 0644);
-    if (fd < 0) return "SD open failed";
-    const char* error = appendRow(fd, row, n);
-    if (close(fd) != 0 && !error) error = "SD close failed";
-    if (!error) Serial.printf("Battery log | Saved | %s", row);
-    return error;
-}
-
-// Read only the window next to the requested page, even after months of logging.
-bool readRows(int fd, Direction direction, long anchor, Page& result)
-{
-    const long size = lseek(fd, 0, SEEK_END);
-    if (size < Start) return false;
-    const bool forward = direction == Direction::Newer;
-    if (direction == Direction::Latest || anchor > size) anchor = size;
-    char buffer[PageSize * RowSize];
-    const long start = forward ? anchor : std::max(Start, anchor - static_cast<long>(sizeof(buffer)));
-    const long length = forward ? std::min(size - start, static_cast<long>(sizeof(buffer))) : anchor - start;
-    if (start < Start || length < 0 || lseek(fd, start, SEEK_SET) != start ||
-        read(fd, buffer, length) != length) return false;
-    result.count = 0;
-    result.begin = result.end = anchor;
-    long pos = forward ? 0 : length;
-    while (result.count < PageSize && (forward ? pos < length : pos > 0)) {
-        long first = pos, last = pos;
-        if (forward) {
-            while (last < length && buffer[last] != '\n') ++last;
-            if (last < length) ++last;
-            pos = last;
-            result.end = start + last;
-        } else {
-            --first;
-            while (first > 0 && buffer[first - 1] != '\n') --first;
-            pos = first;
-            result.begin = start + first;
-        }
-        if (last > first && buffer[last - 1] == '\n') --last;
-        if (last - first >= RowSize) return false;
-        char* row = result.rows[result.count++];
-        const size_t bytes = last - first;
-        memcpy(row, buffer + first, bytes);
-        row[bytes] = 0;
-        if (std::count(row, row + bytes, ',') != 8 ||
-            strspn(row, "0123456789,-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") != bytes)
-            row[0] = 0;
-    }
-    if (forward) std::reverse(result.rows, result.rows + result.count);
-    result.older = result.begin > Start;
-    result.newer = result.end < size;
-    return true;
+    Csv log;
+    if (const char* error = log.openLog(true)) return error;
+    if (log.latest() != savedEnd) savedThisBoot = 0;
+    if (!log.append(row)) return "SD write failed";
+    savedEnd = log.latest();
+    ++savedThisBoot;
+    Serial.printf("Battery log | Saved | %s\n", row);
+    return nullptr;
 }
 
 bool number(const char* field, uint32_t& result)
@@ -181,17 +104,16 @@ bool parsePoint(char* row, time_t utc, uint32_t uptime, bool thisBoot, Point& po
     return true;
 }
 
-bool readGraph(int fd, time_t utc, uint32_t uptime)
+bool readGraph(const Csv& log, time_t utc, uint32_t uptime)
 {
-    long end = lseek(fd, 0, SEEK_END);
-    if (end < Start) return false;
+    long end = log.latest();
     const unsigned sessionRows = end == savedEnd ? savedThisBoot : 0;
     Page batch;
     unsigned scanned = 0;
     uint32_t previousUptime = 0;
     bool continuous = false;
-    while (end > Start && scanned < Graph::Capacity) {
-        if (!readRows(fd, Direction::Older, end, batch) || batch.begin >= end) return false;
+    while (end >= log.oldest() && scanned < Graph::Capacity) {
+        if (!log.readRows(Direction::Older, end, batch) || batch.begin >= end) return false;
         end = batch.begin;
         for (unsigned i = 0; i < batch.count && scanned < Graph::Capacity; ++i, ++scanned) {
             Point point;
@@ -216,7 +138,7 @@ bool readGraph(int fd, time_t utc, uint32_t uptime)
             continuous = true;
         }
     }
-    chart.truncated = end > Start && chart.count == Graph::Capacity;
+    chart.truncated = end >= log.oldest() && chart.count == Graph::Capacity;
     return true;
 }
 
@@ -270,14 +192,10 @@ void loadGraph(unsigned hours, time_t utc, uint32_t uptime, Metric metric)
         chart.error = "No microSD";
         return;
     }
-    const int fd = open(Path, O_RDONLY);
-    if (fd < 0) {
-        chart.error = errno == ENOENT ? "No battery.csv yet" : "SD read failed";
-        return;
-    }
-    if (!validHeader(fd)) chart.error = "Check battery.csv header";
-    else if (!readGraph(fd, utc, uptime)) chart.error = "SD read failed";
-    close(fd);
+    Csv log;
+    chart.error = log.openLog(false);
+    if (!chart.error && !log.latest()) chart.error = "No battery samples";
+    if (!chart.error && !readGraph(log, utc, uptime)) chart.error = "SD read failed";
     if (chart.error) chart.count = 0;
     if (chart.count) setScale();
 }
@@ -320,17 +238,12 @@ void load(Direction direction)
     current = {};
     readError = nullptr;
     if (!CardRecordings::mounted()) return;
-    const int fd = open(Path, O_RDONLY);
-    if (fd < 0) {
-        if (errno != ENOENT) readError = "SD read failed";
-        return;
-    }
-    if (!validHeader(fd)) readError = "Check battery.csv header";
-    else if (!readRows(fd, direction, anchor, current)) {
+    Csv log;
+    readError = log.openLog(false);
+    if (!readError && !log.readRows(direction, anchor, current)) {
         current = {};
         readError = "SD read failed";
     }
-    close(fd);
 }
 
 const char* status()

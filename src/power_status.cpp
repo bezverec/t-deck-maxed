@@ -121,5 +121,12 @@ PowerStatus readPowerStatus()
     if (power.designMah == DefaultDesignMah) {
         applyBatteryCalibration(power);
     }
+
+    // Both the raw gauge and the calibrated ratio can round up before charge termination.
+    // Keep a confirmed full reading across unplugging, but never promote a lower reading.
+    static bool fullConfirmed = false;
+    if (power.charge == ChargeState::Complete) fullConfirmed = true;
+    else if (power.charge == ChargeState::Charging) fullConfirmed = false;
+    if (!fullConfirmed && power.batteryPercent == 100) power.batteryPercent = 99;
     return power;
 }

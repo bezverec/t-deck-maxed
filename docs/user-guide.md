@@ -2,6 +2,8 @@
 
 The top bar shows icons and counts for missed calls, unread SMS, unread LoRa messages, and pending reminders. Tap a call or message icon on Home to open its app. Tap the bell while unlocked to open **Reminders**. The right side shows Wi-Fi, battery level, and an external power symbol. `--%` appears if the battery reading is unavailable. USB serial `b` reports the counts and the charger state.
 
+During charging the displayed level stops at 99% until the charger reports **Charged**. Unplugging early does not unlock 100%. After a restart the firmware waits for confirmation again. Once confirmed, the percentage can fall as the battery discharges, even with USB connected.
+
 If the battery gauge uses the default 3,000 mAh profile, leave the T-Deck connected until charging completes. The firmware saves the measured full-charge reference and uses it to calculate the displayed percentage. A positive calibrated reading below 1% displays as 1%. At zero or when a percentage is unavailable, the bar shows the measured voltage if available. The battery icon stays empty. Voltage alone cannot tell you how much runtime is left.
 
 Open **Diagnostics** to compare the cell voltage, average current and charging state. **Gauge** is the chip's own percentage. **Left**, **Full** and **Design** are its remaining capacity, estimated full-charge capacity and configured nominal capacity in mAh. **MAXed ref** is the separate reference used by the firmware for the default profile. A missing reading appears as `--`. USB serial `b` reports these values together with the calculated **Level**. Compare readings on battery power and while charging, since load and charging current affect the voltage.
@@ -269,9 +271,17 @@ The three buttons below the display are **Back** on the left, **Home** in the mi
 
 Open Diagnostics from Home or press **D** from the Wi-Fi list or IP screen. Press **Enter**, **Del**, or **H** to return home. Tap **R Tests**, press **R** in diagnostics, or send `r` over USB serial to run the tests again. Sending `r` also triggers a Wi-Fi scan when the network list is open.
 
+### Storage
+
+Open **Diagnostics → K Storage** to see capacity, used and free space, and usage bars. Press **R** or tap **Refresh** to read the values again. **Del** returns to Diagnostics. Over USB, send `dk` from Home and `?` for the last reading.
+
+- **microSD** shows usable filesystem space and the size of the active battery log. If the card is missing, use **Files → Rescan** after inserting it.
+- **Organizer** holds notes and calendar data. **Settings (NVS)** counts storage entries. A setting can occupy several entries.
+- **Firmware slot** shows the running application and its partition limit. The chip also reserves space for other partitions, so free firmware space cannot be used for notes or files.
+
 ### Battery history
 
-Open **Diagnostics → B Battery history** to see six readings at a time, newest first. Tap **P Older** or **Q Newer** to change pages, or press the corresponding key. **R Latest** and **Enter** reload the latest readings. **Del** returns to Diagnostics.
+Open **Diagnostics → B Battery** to see six readings at a time, newest first. Tap **P Older** or **Q Newer** to change pages, or press the corresponding key. **R Latest** and **Enter** reload the latest readings. **Del** returns to Diagnostics.
 
 Tap **G Graph** or press **G** to plot the recorded battery percentage over the last 24 hours. Tap a unit below the chart or press **M** to cycle through battery level (**%**), voltage (**mV**), signed average current (**mA**) and remaining charge (**mAh**). A double outline marks the selected unit. The percentage scale stays at 0–100. The other scales adjust to the data, with a denser dotted line at zero when the current scale includes it.
 
@@ -279,7 +289,11 @@ Tap **G Graph** or press **G** to plot the recorded battery percentage over the 
 
 The graph shows the latest valid reading, minimum and maximum for the selected measurement and window. It refreshes after each sample. Use **R** or **Enter** to refresh immediately and **G** or **Del** to return to the list. The graph checks up to 384 recent rows. With the clock unset it uses elapsed time from the current boot only. Over USB, send `g?` from the history list to check the graph, then `m?` to switch units or `t?` to switch ranges.
 
-With microSD mounted, the device appends a reading to `/battery.csv` at startup and every five minutes while running. The timer stays active in both lock modes. Logging while locked still needs field testing. The latest page refreshes after a sample. Older pages stay in place while you read. Logging continues across restarts in the same file. Without a card, missed readings are skipped. Use **Files → Rescan** after inserting a card. If the file has an unfamiliar header, move it to a different name on a computer before trying again.
+With microSD mounted, the device writes a reading to `/battery.csv` at startup and every five minutes while running. The timer stays active in both lock modes. Logging while locked still needs field testing. The latest page refreshes after a sample. Older pages stay in place while you read. Logging continues across restarts in the same file. Without a card, missed readings are skipped. Use **Files → Rescan** after inserting a card. If the file has an unfamiliar header, move it to a different name on a computer before trying again.
+
+The log keeps the **latest 8,640 samples**, about 30 days at five-minute intervals. Extra startup readings shorten that time. The first update from the older CSV format preserves the original file as `/battery-v1.csv` and migrates its latest valid samples. That backup stays on the card and does not grow. An existing backup is never overwritten.
+
+Once the active file fills up, each new reading replaces the oldest row. **Sort a copy by the numeric `sequence` column** to see readings in chronological order on a computer. Keep the original file on the card unchanged because the firmware uses fixed-width rows. The active CSV stays below 676 KiB.
 
 To study discharge, filter the CSV to rows with `power` set to `Battery`. The other rows distinguish charging, completed charging, external power and unknown status. Each row includes the following measurements.
 
@@ -289,6 +303,7 @@ To study discharge, filter the CSV to rows with `power` set to `Battery`. The ot
 | `voltage_mV`, `current_mA` | Battery voltage and signed average current from the gauge. |
 | `remaining_mAh`, `percent` | Remaining charge and the percentage calculated for the status bar. |
 | `gauge_percent`, `reference_mAh` | Raw gauge percentage and the calibration reference used for this reading. |
+| `sequence` | Increasing sample number, independent of the clock. |
 
 Unavailable measurements have empty CSV fields and appear as `--` on screen. Over USB, send `d` from Home, then uppercase `B` and `?` to inspect the current page. Send `r?` to read the latest samples from the card. Lowercase `b` in Diagnostics still prints the live battery reading.
 
