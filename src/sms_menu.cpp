@@ -3,7 +3,7 @@
 #include <Arduino.h>
 #include <ctype.h>
 
-#include "contacts.h"
+#include "contact_name.h"
 #include "ui_layout.h"
 
 namespace {
@@ -30,10 +30,13 @@ void printPreview(Adafruit_GFX& display, int x, int y, const char* text, unsigne
     printAt(display, x, y, preview);
 }
 
-const char* contactLabel(const char* number)
+void drawSender(Adafruit_GFX& display, int x, int y, const char* number, unsigned columns)
 {
-    if (const auto* contact = Contacts::findByNumber(number)) return contact->name;
-    return number[0] ? number : "Unknown sender";
+    if (const auto* contact = Contacts::findByNumber(number)) {
+        Contacts::drawName(display, x, y, contact->name, columns);
+    } else {
+        printPreview(display, x, y, number[0] ? number : "Unknown sender", columns);
+    }
 }
 }
 
@@ -295,7 +298,7 @@ void SmsMenu::draw(Adafruit_GFX& display) const
             display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
             if (selected_ == first + i) display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
             if (entry.unread) display.fillCircle(219, row.y + 10, 2, GxEPD_BLACK);
-            printPreview(display, 21, row.y + 7, contactLabel(sms.sender), 32);
+            drawSender(display, 21, row.y + 7, sms.sender, 32);
             if (entry.receivedParts < sms.totalParts) {
                 char partial[35];
                 snprintf(partial, sizeof(partial), "Incomplete SMS (%u/%u parts)", entry.receivedParts, sms.totalParts);
@@ -316,7 +319,7 @@ void SmsMenu::draw(Adafruit_GFX& display) const
         const auto& entry = inbox_.at(selected_);
         const auto& sms = part(entry.records.front()).message;
         const bool multiplePages = pages_.count() > 1;
-        printPreview(display, 12, 47, contactLabel(sms.sender), multiplePages ? 25 : 35);
+        drawSender(display, 12, 47, sms.sender, multiplePages ? 25 : 35);
         if (multiplePages) {
             display.setCursor(174, 47);
             display.printf("%u/%u", pages_.page() + 1, pages_.count());
@@ -349,7 +352,12 @@ void SmsMenu::draw(Adafruit_GFX& display) const
         }
     } else {
         printAt(display, 12, 47, viewLabel());
-        printAt(display, 12, 64, recipient_[0] ? recipient_ : "Enter the recipient number");
+        if (const auto* contact = Contacts::findByNumber(recipient_)) {
+            Contacts::drawName(display, 12, 60, contact->name, 36);
+            printAt(display, 12, 71, recipient_);
+        } else {
+            printAt(display, 12, 64, recipient_[0] ? recipient_ : "Enter the recipient number");
+        }
         if (view_ == View::Recipient) {
             Ui::button(display, ContactsButton, "Sym Choose from Contacts");
         } else {

@@ -8,6 +8,7 @@
 class ContactsMenu {
 public:
     void open(bool pickingRecipient = false);
+    const char* openForNumber(const char* number);
     bool editing() const { return view_ == View::Search || view_ == View::Edit; }
     bool handleKey(Keypad::Key key, bool shifted);
     void handleTap(int x, int y);

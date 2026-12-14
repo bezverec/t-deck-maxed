@@ -31,11 +31,14 @@ The default Home layout groups related apps in pages of three.
 | 1 | Wi-Fi, Settings, Diagnostics |
 | 2 | Phone, Messages, Contacts |
 | 3 | Clock, Calendar, Notepad |
-| 4 | Gemini, Weather, Internet Radio |
-| 5 | Recorder, Files, Calculator |
-| 6 | About, Power off |
+| 4 | Gemini, Web, Weather |
+| 5 | Internet Radio, Recorder, Video |
+| 6 | Files, Calculator, About |
+| 7 | Power off |
 
 Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. **Q/P** work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
+
+Settings, LoRa settings and Tile order refresh the whole list in groups of up to six rows when you change pages. If you have a saved custom order, new tiles appear at the end.
 
 Open **Settings → Tile order** to rearrange the Home tiles. Tap a row and use **Up/Down**, or select it with **W/S** and move it with **A/D**. Use **Prev/Next** or **Q/P** to browse the rest of the list. **Save** or **Enter** applies the order and keeps it across restarts and firmware updates. To apply the grouped layout to a customized launcher, choose **Default**, then **Save**. Use **Cancel** or **Del** to discard changes.
 
@@ -116,7 +119,7 @@ python tools/convert_tmv.py input.mp4 clip-2fps.tmv --fps 2
 
 The default is 1 fps. Use `--fps 2` for experimental playback on v00.56.00 or later. Both versions use the same audio rate. The converter fits the picture into 320 × 240, preserves its aspect ratio and adds white margins. Add `--portrait` for 240 × 320, `--silent` to omit audio or `--threshold` for clean black-and-white line art without dithering. It uses the first video and audio tracks. Short, high-contrast clips work best. The maximum length is 12 hours and the file must be smaller than 2 GiB. Allow temporary disk space for the output and uncompressed audio.
 
-Copy the `.tmv` file to microSD and open the **V** entry in Files. Landscape clips use the whole screen with the keyboard on the right. Incoming calls stop playback.
+Copy the `.tmv` file to microSD. Open **Video** on Home or press **I** to browse folders and TMV clips. Select a clip and press **Enter** or tap it. You can also open a **V** entry in Files. Landscape clips use the whole screen with the keyboard on the right. Incoming calls stop playback.
 
 | Action | Keyboard | Touch |
 |---|---|---|
@@ -124,7 +127,7 @@ Copy the `.tmv` file to microSD and open the **V** entry in Files. Landscape cli
 | Seek five seconds back or forward | **Q/P** | Pause and tap **-5s** or **+5s** |
 | Jump to a scene | | Pause and tap the timeline |
 | Lower or raise volume | **A/D** | Pause and tap **Vol -** or **Vol +** |
-| Return to Files | **Del** | Left bezel button |
+| Return to the file list | **Del** | Left bezel button |
 
 Volume changes in steps of ten percentage points and shares the saved Audio setting. Silent clips hide the volume controls. The player buffers four seconds in PSRAM and follows the audio clock when sound is enabled. The screen flashes periodically for a full refresh. At 2 fps the player skips late pictures when the display cannot keep up. USB `?` reports the source rate, frame, audio sample position and skipped frames. At the end, compare the presented count and playback time for an uninterrupted run.
 
@@ -154,7 +157,7 @@ Open and refresh **SMS** before exporting it to include recent deliveries. The e
 
 ## Web reader experiment
 
-Press **Shift + E** from Home to open the HTTPS reader after Wi-Fi connects and the clock synchronizes. If NTP is blocked, set the date and time in Settings first. Tap an article, or use **W/S** and **Enter**. Read with **Prev/Next** or **Q/P**. Open **Links** with a tap, **L**, or **Enter**, then choose a related article. **Back** or **Del** returns to the previous view or restores the previous article at its original page. Back also cancels a download. The reader keeps up to three previous articles in memory.
+Select **Web** or press **Shift + E** from Home to open the HTTPS reader after Wi-Fi connects and the clock synchronizes. If NTP is blocked, set the date and time in Settings first. Tap an article, or use **W/S** and **Enter**. Read with **Prev/Next** or **Q/P**. Open **Links** with a tap, **L**, or **Enter**, then choose a related article. **Back** or **Del** returns to the previous view or restores the previous article at its original page. Back also cancels a download. The reader keeps up to three previous articles in memory.
 
 Tap **Find** or press **F** on the bookmark or results list. Type the start of an article title on the keyboard without accents and press **Enter** or tap **Find**. Use **Del** to erase a character and **Back** or the left bezel button to leave the editor. Choose one of up to six results. **Back** from a result article restores the results list. [MediaWiki Prefixsearch API](https://www.mediawiki.org/wiki/API:Prefixsearch)
 
@@ -240,7 +243,9 @@ Open **Phone** from Home or press the physical **Y** key. **Dial** in a contact'
 
 Open **Recents** in Phone with **Sym** or by touch. The device retains up to 32 calls across restarts, including answered and missed incoming calls and connected and unconnected outgoing calls. It records incoming calls while the modem stays powered and the SIM is unlocked, including while another app is open. An entry with a known number fills the dialer when tapped or selected with **Enter**. Press **Call** separately to dial. Entries show the local time if the clock was set at the start of the call and the duration if the call connected. History starts with calls observed by this firmware.
 
-In **Recents**, tap **Clear all** or press **D**, then confirm to clear the saved call history.
+To save a number, enter it in Phone or select a call with **W/S** in Recents. Tap **N Contact** or press **N**. Enter a name, check the prefilled number and tap **Save** or press **Enter** twice. **Cancel** or **Shift + Del** returns without saving. A matching number opens the existing contact for editing. Contact names appear in the dialer, on incoming and active calls including the lock screen, in Recents and in SMS. A local Czech number matches the same number with +420 or 00420. Shared numbers show the number alone to avoid identifying the wrong person.
+
+In **Recents**, tap **Clear** or press **D**, then confirm to clear the saved call history.
 
 Incoming calls appear over the current screen while the modem is active, including on the lock screen in **Normal** mode. Tap **Answer** or press **Enter** to take the call. Tap **Decline** or press **Del** to decline, or use **Del** during the call to end it. The previous screen reappears after the call.
 

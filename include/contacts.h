@@ -27,7 +27,7 @@ const Entry& at(size_t index);
 Result save(size_t index, Entry entry);
 bool remove(size_t index);
 
-const Entry* findByNumber(const char* number);
+const Entry* findByNumber(const char* number, bool* shared = nullptr);
 bool matches(const Entry& entry, const char* query);
 int compareNames(const char* first, const char* second);
 

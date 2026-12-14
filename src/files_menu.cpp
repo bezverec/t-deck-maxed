@@ -46,8 +46,9 @@ void printName(Adafruit_GFX& display, const char* name, size_t width, bool showT
 }
 }
 
-void FilesMenu::open()
+void FilesMenu::open(bool videosOnly)
 {
+    videosOnly_ = videosOnly;
     audio_.updateStorage();
     refresh(false);
     printStatus();
@@ -107,6 +108,7 @@ void FilesMenu::loadPage(unsigned first)
         if (strcmp(item->d_name, ".") == 0 || strcmp(item->d_name, "..") == 0) {
             continue;
         }
+        if (videosOnly_ && item->d_type != DT_DIR && !hasExtension(item->d_name, ".tmv")) continue;
         if (skipped < first) {
             ++skipped;
             continue;
@@ -229,7 +231,7 @@ FilesMenu::Action FilesMenu::handleKey(char key)
         case 'q': if (first_) loadPage(first_ - PageSize); break;
         case 'p': if (more_) loadPage(first_ + PageSize); break;
         case 'r': refresh(true); printStatus(); break;
-        case 'x': return Action::Export;
+        case 'x': return videosOnly_ ? Action::Stay : Action::Export;
         }
     }
     return Action::Stay;
@@ -286,16 +288,17 @@ void FilesMenu::draw(Adafruit_GFX& display) const
         printName(display, entry.name, 31);
     }
     display.setCursor(12, count_ ? 244 : 84);
-    display.print(showPlayback_ ? audio_.message() : *notice_ ? notice_ : count_ ? "" : "Empty folder.");
+    display.print(showPlayback_ ? audio_.message() : *notice_ ? notice_ : count_ ? "" :
+                  videosOnly_ ? "No TMV videos in this folder." : "Empty folder.");
     Ui::button(display, Back, audio_.playingWav() ? "Stop" : "Back");
     if (!audio_.playingWav()) {
         if (first_) Ui::button(display, Prev, "Prev");
         if (more_) Ui::button(display, Next, "Next");
         Ui::button(display, Rescan, "Rescan");
-        Ui::button(display, Export, "X Export");
+        if (!videosOnly_) Ui::button(display, Export, "X Export");
     }
     display.setCursor(12, 300);
-    display.print("W/S Select");
+    display.print(videosOnly_ ? "W/S Select   Enter Open TMV" : "W/S Select");
 }
 
 void FilesMenu::printStatus() const
@@ -308,7 +311,7 @@ void FilesMenu::printStatus() const
         epub_.printStatus();
         return;
     }
-    Serial.printf("Files | %s | Entries: %u\n",
+    Serial.printf("%s | %s | Entries: %u\n", videosOnly_ ? "Video" : "Files",
                   !CardRecordings::mounted() ? "Card unavailable" : !count_ && *notice_ ? "Folder unavailable" :
                   "Folder open", count_);
 }

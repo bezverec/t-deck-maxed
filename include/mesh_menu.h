@@ -17,6 +17,7 @@ public:
     void markVisibleRead() const;
     static void drawLock(Adafruit_GFX& display, bool saving);
     bool takeRedraw();
+    int firstRowOnPage() const { return first_; }
 
 private:
     enum class Editor : uint8_t { None, Name, ShortName, Message, Reaction, ChannelName, ChannelKey };

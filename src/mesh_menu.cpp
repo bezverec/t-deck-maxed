@@ -177,7 +177,7 @@ bool MeshMenu::close()
 void MeshMenu::select(int row)
 {
     row_ = constrain(row, 0, static_cast<int>(RowCount) - 1);
-    first_ = constrain(first_, row_ - VisibleRows + 1, row_);
+    first_ = (row_ / VisibleRows) * VisibleRows;
     redraw_ = true;
 }
 

@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <ctype.h>
 
-#include "ui_layout.h"
+#include "contact_name.h"
 
 namespace {
 constexpr int Rows = 4;
@@ -31,42 +31,6 @@ void printAt(Adafruit_GFX& display, int x, int y, const char* text)
     display.print(text);
 }
 
-void drawName(Adafruit_GFX& display, int x, int y, const char* text, size_t columns, bool tail = false,
-              size_t rows = 1)
-{
-    if (tail) {
-        size_t width = 0;
-        for (const char* cursor = text; *cursor;) {
-            Contacts::nextGlyph(cursor);
-            ++width;
-        }
-        while (width > columns) {
-            Contacts::nextGlyph(text);
-            --width;
-        }
-    }
-    for (size_t i = 0; *text && i < columns * rows; ++i) {
-        const auto glyph = Contacts::nextGlyph(text);
-        const int left = x + 6 * (i % columns);
-        const int top = y + 16 * (i / columns);
-        if (i + 1 == columns * rows && *text) {
-            display.drawChar(left, top, '.', GxEPD_BLACK, GxEPD_WHITE, 1);
-            break;
-        }
-        display.drawChar(left, top, glyph.letter, GxEPD_BLACK, GxEPD_WHITE, 1);
-        switch (glyph.accent) {
-        case Contacts::Accent::None: break;
-        case Contacts::Accent::Acute: display.drawLine(left + 2, top - 1, left + 3, top - 2, GxEPD_BLACK); break;
-        case Contacts::Accent::Caron:
-            display.drawPixel(left + 1, top - 2, GxEPD_BLACK);
-            display.drawPixel(left + 2, top - 1, GxEPD_BLACK);
-            display.drawPixel(left + 3, top - 2, GxEPD_BLACK);
-            break;
-        case Contacts::Accent::Ring: display.drawCircle(left + 2, top - 2, 1, GxEPD_BLACK); break;
-        }
-    }
-}
-
 const char* saveError(Contacts::Result result)
 {
     switch (result) {
@@ -87,6 +51,24 @@ void ContactsMenu::open(bool pickingRecipient)
     numberRequested_ = false;
     query_[0] = '\0';
     showList();
+}
+
+const char* ContactsMenu::openForNumber(const char* number)
+{
+    if (!number[0] || !strcmp(number, "+")) return "No number to save.";
+    if (!Contacts::ready()) return "Contact storage unavailable.";
+    bool shared;
+    const auto* match = Contacts::findByNumber(number, &shared);
+    if (shared) return "Shared number. Edit in Contacts.";
+    if (!match && Contacts::count() >= Contacts::Capacity) return "Address book is full.";
+
+    open();
+    if (match) index_ = match - &Contacts::at(0);
+    showEditor(!match);
+    if (!match) strlcpy(draft_.phone, number, sizeof(draft_.phone));
+    notice_ = match ? "Edit existing contact" : "New contact";
+    Serial.printf("Contacts | %s | Number length: %u\n", notice_, static_cast<unsigned>(strlen(draft_.phone)));
+    return nullptr;
 }
 
 void ContactsMenu::refresh()
@@ -211,7 +193,7 @@ void ContactsMenu::type(Keypad::Key key, bool shifted)
         } else {
             phoneField_ = true;
         }
-    } else if (ch == Keypad::Delete && shifted) {
+    } else if ((ch == Keypad::Delete && shifted) || ch == 27) {
         if (searching) {
             query_[0] = '\0';
             showList();
@@ -342,7 +324,7 @@ void ContactsMenu::drawList(Adafruit_GFX& display) const
         display.drawRect(SearchBox.x + 2, SearchBox.y + 2, SearchBox.width - 4, SearchBox.height - 4, GxEPD_BLACK);
     }
     if (*query_) {
-        drawName(display, 18, 58, query_, 27, entering);
+        Contacts::drawName(display, 18, 58, query_, 27, entering);
         Ui::button(display, Clear, "X");
     } else {
         printAt(display, 18, 58, entering ? "Type a name or number" : "Search by name or number");
@@ -358,7 +340,7 @@ void ContactsMenu::drawList(Adafruit_GFX& display) const
         if (first_ + slot == selected_) {
             display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
         }
-        drawName(display, row.x + 12, row.y + 7, item.name, 32);
+        Contacts::drawName(display, row.x + 12, row.y + 7, item.name, 32);
         printAt(display, row.x + 12, row.y + 22, item.phone);
     }
     if (first_ > 0) {
@@ -392,7 +374,7 @@ void ContactsMenu::drawContact(Adafruit_GFX& display) const
         const auto field = phoneField_ ? Number : Name;
         display.drawRect(field.x + 2, field.y + 2, field.width - 4, field.height - 4, GxEPD_BLACK);
     }
-    drawName(display, 20, 77, entry.name, 33, false, 2);
+    Contacts::drawName(display, 20, 77, entry.name, 33, false, 2);
     printAt(display, 20, 154, entry.phone);
     if (view_ == View::Remove) {
         printAt(display, 12, 202, notice_[0] ? notice_ : "Delete this contact?");

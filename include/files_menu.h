@@ -14,7 +14,7 @@ public:
     VideoPlayer& video() { return video_; }
     void stopVideo(const char* notice);
 
-    void open();
+    void open(bool videosOnly = false);
     void close();
     Action handleKey(char key);
     Action handleTap(int x, int y);
@@ -44,6 +44,7 @@ private:
     unsigned first_ = 0;
     unsigned count_ = 0;
     unsigned selected_ = 0;
+    bool videosOnly_ = false;
     bool more_ = false;
     bool redraw_ = false;
     bool showPlayback_ = false;

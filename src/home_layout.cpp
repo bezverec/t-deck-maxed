@@ -18,7 +18,7 @@ constexpr Home::App LegacyDefaultOrder[] = {
     Home::App::Notepad, Home::App::Calendar, Home::App::Gemini,
 };
 constexpr int VisibleRows = 6;
-constexpr int LastPage = Home::AppCount - VisibleRows;
+constexpr int LastPage = ((Home::AppCount - 1) / VisibleRows) * VisibleRows;
 constexpr Ui::Rect Previous{12, 225, 58, 28};
 constexpr Ui::Rect Cancel{91, 225, 58, 28};
 constexpr Ui::Rect Next{170, 225, 58, 28};
@@ -65,12 +65,9 @@ void HomeLayout::begin()
             *next++ = app;
         }
     };
-    const Home::App* begin = stored;
-    const bool hasGemini = std::find(begin, end, Home::App::Gemini) != end;
-    for (const auto* app = begin; app != end; ++app) {
-        const auto candidate = *app == Home::App::Web && !hasGemini ? Home::App::Gemini : *app;
-        if (std::find(Home::DefaultOrder.begin(), Home::DefaultOrder.end(), candidate) != Home::DefaultOrder.end()) {
-            append(candidate);
+    for (const Home::App* app = stored; app != end; ++app) {
+        if (std::find(Home::DefaultOrder.begin(), Home::DefaultOrder.end(), *app) != Home::DefaultOrder.end()) {
+            append(*app);
         }
     }
     // Ignore retired IDs and place apps missing from an older save at the end.
@@ -90,7 +87,7 @@ void HomeLayout::open()
 void HomeLayout::select(int row)
 {
     row_ = constrain(row, 0, Home::AppCount - 1);
-    first_ = constrain(first_, row_ - VisibleRows + 1, row_);
+    first_ = (row_ / VisibleRows) * VisibleRows;
     redraw_ = true;
 }
 
@@ -153,7 +150,7 @@ bool HomeLayout::handleTap(int x, int y)
     if (Previous.contains(x, y) && first_) return handleKey('q');
     if (Next.contains(x, y) && first_ < LastPage) return handleKey('p');
     if (Cancel.contains(x, y)) return handleKey(Keypad::Delete);
-    for (int slot = 0; slot < VisibleRows; ++slot) {
+    for (int slot = 0; slot < VisibleRows && first_ + slot < Home::AppCount; ++slot) {
         if (tileRow(slot).contains(x, y)) {
             select(first_ + slot);
             break;
@@ -165,7 +162,7 @@ bool HomeLayout::handleTap(int x, int y)
 void HomeLayout::draw(Adafruit_GFX& display, const char* (*label)(Home::App)) const
 {
     display.setTextSize(1);
-    for (int slot = 0; slot < VisibleRows; ++slot) {
+    for (int slot = 0; slot < VisibleRows && first_ + slot < Home::AppCount; ++slot) {
         const int index = first_ + slot;
         const auto row = tileRow(slot);
         display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);

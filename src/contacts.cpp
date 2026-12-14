@@ -247,8 +247,9 @@ bool remove(size_t index)
     return false;
 }
 
-const Entry* findByNumber(const char* number)
+const Entry* findByNumber(const char* number, bool* shared)
 {
+    if (shared) *shared = false;
     char wanted[PhoneBytes];
     char stored[PhoneBytes];
     if (!phoneDigits(number, wanted)) {
@@ -259,6 +260,7 @@ const Entry* findByNumber(const char* number)
         const Entry& entry = book.entries[i];
         if (phoneDigits(entry.phone, stored) && sameNumber(wanted, stored)) {
             if (match) {
+                if (shared) *shared = true;
                 return nullptr; // A shared number cannot identify one contact.
             }
             match = &entry;

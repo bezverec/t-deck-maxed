@@ -45,6 +45,7 @@ public:
     void draw(Adafruit_GFX& display) const;
     void printStatus() const;
     void printPage() const;
+    int firstRowOnPage() const;
 
 private:
     enum class LightOverride : uint8_t { None, Timed, Held };
@@ -71,7 +72,6 @@ private:
     void setVibrations(bool enabled);
     void playFeedback();
     bool playEffect(uint8_t waveform, bool test);
-    int firstRowOnPage() const;
     static int endOfPage(int first);
 
     WifiMenu& wifi_;

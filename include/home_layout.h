@@ -8,16 +8,17 @@ namespace Home {
 enum class App : uint8_t {
     Wifi = 'w', Settings = 'g', Diagnostics = 'd', Radio = 'm', Recorder = 'u',
     Files = 'f', Calculator = 'c', Messages = 'k', Contacts = 'v', About = 'a', Web = 'e', PowerOff = 'p',
-    Phone = 'y', Clock = 't', Weather = 'o', Notepad = 'n', Calendar = 'b', Gemini = 'x'
+    Phone = 'y', Clock = 't', Weather = 'o', Notepad = 'n', Calendar = 'b', Gemini = 'x', Video = 'i'
 };
 
-constexpr std::array<App, 17> DefaultOrder{{
+constexpr std::array<App, 19> DefaultOrder{{
     App::Wifi, App::Settings, App::Diagnostics,
     App::Phone, App::Messages, App::Contacts,
     App::Clock, App::Calendar, App::Notepad,
-    App::Gemini, App::Weather, App::Radio,
-    App::Recorder, App::Files, App::Calculator,
-    App::About, App::PowerOff,
+    App::Gemini, App::Web, App::Weather,
+    App::Radio, App::Recorder, App::Video,
+    App::Files, App::Calculator, App::About,
+    App::PowerOff,
 }};
 constexpr int AppCount = DefaultOrder.size();
 }
@@ -31,6 +32,7 @@ public:
     bool handleTap(int x, int y);
     void draw(Adafruit_GFX& display, const char* (*label)(Home::App)) const;
     bool takeRedraw();
+    int firstRowOnPage() const { return first_; }
 
 private:
     void select(int row);

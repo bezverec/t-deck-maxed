@@ -2,15 +2,17 @@
 
 #include <time.h>
 
-#include "reader_pages.h"
+#include "contact_name.h"
 #include "ui_layout.h"
 
 namespace {
 constexpr Ui::Rect Back{12, 270, 104, 35};
 constexpr Ui::Rect Confirm{124, 270, 104, 35};
 constexpr Ui::Rect End{12, 220, 216, 37};
-constexpr Ui::Rect Recents{12, 237, 216, 26};
-constexpr Ui::Rect Clear{142, 41, 86, 20};
+constexpr Ui::Rect Recents{12, 237, 104, 26};
+constexpr Ui::Rect Contact{124, 237, 104, 26};
+constexpr Ui::Rect RecentContact{91, 41, 70, 20};
+constexpr Ui::Rect Clear{167, 41, 61, 20};
 constexpr Ui::Rect RecentBack{12, 270, 66, 35};
 constexpr Ui::Rect Previous{87, 270, 66, 35};
 constexpr Ui::Rect Next{162, 270, 66, 35};
@@ -52,8 +54,12 @@ void PhoneMenu::setLine(Line line)
     line_ = line;
 }
 
-void PhoneMenu::setCall(Call call, const char* number)
+void PhoneMenu::setCall(Call call, const char* number, PhoneHistory::Direction direction)
 {
+    if (direction == PhoneHistory::Direction::Incoming && !incoming_) {
+        incoming_ = true;
+        redraw_ = true;
+    }
     if (call_ == call && (!number[0] || strcmp(caller_, number) == 0)) return;
     if (number[0] || call == Call::Idle) {
         snprintf(caller_, sizeof(caller_), "%s", number);
@@ -125,6 +131,12 @@ void PhoneMenu::useRecent()
     setNumber(entry.number);
 }
 
+const char* PhoneMenu::contactNumber() const
+{
+    if (view_ == View::Recents) return recent_ < history_.count() ? history_.at(recent_).number : "";
+    return number_;
+}
+
 PhoneMenu::Action PhoneMenu::handleKey(Keypad::Key key)
 {
     if (busy()) {
@@ -140,6 +152,7 @@ PhoneMenu::Action PhoneMenu::handleKey(Keypad::Key key)
         }
         return Action::None;
     }
+    if (key.normal == 'n') return Action::Contact;
     if (view_ == View::Recents) {
         switch (key.normal) {
         case Keypad::Alt: case Keypad::Delete: case 27: view_ = View::Dialer; setNotice(""); break;
@@ -190,6 +203,7 @@ PhoneMenu::Action PhoneMenu::handleTap(int x, int y)
         return Action::None;
     }
     if (view_ == View::Recents) {
+        if (RecentContact.contains(x, y) && contactNumber()[0]) return Action::Contact;
         if (Clear.contains(x, y)) return handleKey({'d', 0, 0});
         if (RecentBack.contains(x, y)) return handleKey({27, 0, 0});
         if (Previous.contains(x, y)) return handleKey({'q', 0, 0});
@@ -204,6 +218,7 @@ PhoneMenu::Action PhoneMenu::handleTap(int x, int y)
         }
         return Action::None;
     }
+    if (Contact.contains(x, y) && length_) return Action::Contact;
     if (Recents.contains(x, y)) return handleKey({Keypad::Sym, 0, 0});
     if (Back.contains(x, y)) return Action::Back;
     if (Confirm.contains(x, y)) return handleKey({Keypad::Enter, 0, 0});
@@ -249,9 +264,9 @@ void PhoneMenu::draw(Adafruit_GFX& display) const
         return;
     }
     printAt(display, 51, busy() ? callLabel() : lineLabel());
-    const char* number = incoming_ ? caller_ : number_;
+    const char* number = incoming_ || (busy() && caller_[0]) ? caller_ : number_;
     if (const auto* contact = Contacts::findByNumber(number)) {
-        printAt(display, 62, String(contact->name).substring(0, 36).c_str());
+        Contacts::drawName(display, 12, 65, contact->name, 36);
     }
     display.setTextSize(strlen(number) <= 18 ? 2 : 1);
     printAt(display, 77, number[0] ? number : incoming_ ? "Unknown caller" : "Enter number");
@@ -261,6 +276,7 @@ void PhoneMenu::draw(Adafruit_GFX& display) const
     } else {
         for (int i = 0; i < 12; ++i) Ui::button(display, digitButton(i), Keys[i]);
         Ui::button(display, Recents, "Sym Recents");
+        if (length_) Ui::button(display, Contact, "N Contact");
         Ui::button(display, Back, "Back");
         Ui::button(display, Confirm, line_ == Line::Locked ? "Unlock SIM" : line_ == Line::Ready ? "Call" : "Refresh");
     }
@@ -271,8 +287,9 @@ void PhoneMenu::draw(Adafruit_GFX& display) const
 void PhoneMenu::drawRecents(Adafruit_GFX& display) const
 {
     display.setCursor(12, 48);
-    display.printf("Recents (%u)", static_cast<unsigned>(history_.count()));
-    if (history_.count()) Ui::button(display, Clear, "D Clear all");
+    display.printf("Recents %u", static_cast<unsigned>(history_.count()));
+    if (contactNumber()[0]) Ui::button(display, RecentContact, "N Contact");
+    if (history_.count()) Ui::button(display, Clear, "D Clear");
     if (!history_.count()) printAt(display, 73, "No call history yet.");
     const unsigned first = recent_ / RecentRows * RecentRows;
     for (unsigned i = 0; i < RecentRows && first + i < history_.count(); ++i) {
@@ -281,19 +298,22 @@ void PhoneMenu::drawRecents(Adafruit_GFX& display) const
         display.drawRect(row.x, row.y, row.width, row.height, GxEPD_BLACK);
         if (recent_ == first + i) display.fillRect(row.x + 1, row.y + 1, 4, row.height - 2, GxEPD_BLACK);
         display.setCursor(21, row.y + 4);
-        display.print(PhoneHistory::label(entry.kind));
-        char caller[35];
         const auto* contact = Contacts::findByNumber(entry.number);
-        Reader::displayText(contact ? contact->name : entry.number[0] ? entry.number : "Unknown number",
-                            caller, sizeof(caller));
-        display.setCursor(21, row.y + 14);
-        display.print(caller);
+        if (contact) Contacts::drawName(display, 21, row.y + 4, contact->name, 34);
+        else display.print(entry.number[0] ? entry.number : "Unknown number");
+        display.setCursor(21, row.y + 15);
+        const char* kind = PhoneHistory::label(entry.kind);
+        display.print(kind);
+        if (contact && strlen(kind) + 1 + strlen(entry.number) <= 34) {
+            display.print(" ");
+            display.print(entry.number);
+        }
 
         char stamp[24] = "Time unknown";
         time_t utc = entry.utc;
         tm local{};
         if (utc && localtime_r(&utc, &local)) strftime(stamp, sizeof(stamp), "%d.%m.%Y %H:%M", &local);
-        display.setCursor(21, row.y + 24);
+        display.setCursor(21, row.y + 25);
         display.print(stamp);
         if (entry.kind == PhoneHistory::Kind::Incoming || entry.kind == PhoneHistory::Kind::Outgoing) {
             display.printf("   %lu:%02lu", static_cast<unsigned long>(entry.seconds / 60),

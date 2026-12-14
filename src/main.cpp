@@ -90,7 +90,7 @@ PhoneMenu phoneMenu(phoneHistory);
 SmsMenu smsMenu;
 ExportMenu exportMenu(phoneHistory, smsMenu);
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
-                    Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
+                    Files, Video, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
                     ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, Sms, PowerOff, Clock, Locked, Notifications,
                     Messages, Weather, Notepad, Calendar, Reminders, Export, Gemini, DisplayTest, BatteryLog };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
@@ -98,6 +98,7 @@ enum class PowerOffChoice { Cancel, Confirm, Shutdown };
 Screen screen = Screen::Home;
 Screen simPinBack = Screen::Diagnostics;
 Screen phoneBack = Screen::Home;
+bool phoneContactEditor = false;
 Screen selectedInbox = Screen::Sms;
 Screen remindersBack = Screen::Home;
 PowerOffChoice powerOffChoice = PowerOffChoice::Cancel;
@@ -120,7 +121,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.59.00";
+constexpr char FirmwareVersion[] = "v00.60.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -920,6 +921,7 @@ const char* screenName(Screen page)
     case Screen::Notifications: return "Notifications";
     case Screen::Recorder: return "Recorder";
     case Screen::Files: return "Files";
+    case Screen::Video: return "Video";
     case Screen::Export: return "Export to SD";
     case Screen::Radio: return "Internet Radio";
     case Screen::Calculator: return "Calculator";
@@ -951,6 +953,7 @@ Screen appScreen(Home::App app)
     case Home::App::Radio: return Screen::Radio;
     case Home::App::Recorder: return Screen::Recorder;
     case Home::App::Files: return Screen::Files;
+    case Home::App::Video: return Screen::Video;
     case Home::App::Calculator: return Screen::Calculator;
     case Home::App::Messages: return Screen::Messages;
     case Home::App::Contacts: return Screen::Contacts;
@@ -964,6 +967,11 @@ Screen appScreen(Home::App app)
     case Home::App::PowerOff: return Screen::PowerOff;
     }
     return Screen::Home;
+}
+
+bool isFileScreen(Screen page)
+{
+    return page == Screen::Files || page == Screen::Video;
 }
 
 bool isReaderScreen(Screen page)
@@ -1243,6 +1251,14 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawRoundRect(x - 9, y - 5, 19, 14, 6, GxEPD_BLACK);
         display.drawFastVLine(x, y + 9, 6, GxEPD_BLACK);
         display.drawFastHLine(x - 5, y + 14, 11, GxEPD_BLACK);
+        break;
+    case Screen::Video:
+        display.drawRoundRect(x - 15, y - 11, 31, 23, 3, GxEPD_BLACK);
+        display.fillTriangle(x - 4, y - 7, x - 4, y + 7, x + 7, y, GxEPD_BLACK);
+        for (int dy = -7; dy <= 7; dy += 7) {
+            display.fillRect(x - 12, y + dy - 1, 3, 3, GxEPD_BLACK);
+            display.fillRect(x + 10, y + dy - 1, 3, 3, GxEPD_BLACK);
+        }
         break;
     case Screen::Files:
         display.drawRoundRect(x - 15, y - 6, 31, 18, 2, GxEPD_BLACK);
@@ -1816,7 +1832,7 @@ void renderIfNeeded()
 {
     const bool locked = screen == Screen::Locked;
     const bool callOverlay = showingCallOverlay();
-    if (screen == Screen::Files && files.video().active()) {
+    if (isFileScreen(screen) && files.video().active()) {
         // Restore the portrait UI on the first frame after fullscreen playback.
         fullRedraw = redraw = true;
         if (callOverlay) files.stopVideo("Video stopped for call.");
@@ -1839,7 +1855,14 @@ void renderIfNeeded()
         return;
     }
 
-    const bool wholeScreen = fullRedraw || partialRefreshes >= (clockApp ? 60 : 12);
+    // A page turn replaces every label on the e-paper. Keep selection moves on the same page fast.
+    static int displayedSettingsFirst = -1;
+    const int first = callOverlay ? -1 :
+                      screen == Screen::Settings ? settings.firstRowOnPage() :
+                      screen == Screen::TileOrder ? homeLayout.firstRowOnPage() :
+                      screen == Screen::MeshSettings ? meshMenu.firstRowOnPage() : -1;
+    const bool pageTurn = first >= 0 && first != displayedSettingsFirst;
+    const bool wholeScreen = fullRedraw || pageTurn || partialRefreshes >= (clockApp ? 60 : 12);
     const bool drawScreenBody = wholeScreen || redraw || (drawReadout && headerRedraw);
     if (drawScreenBody && !callOverlay && screen == Screen::Mesh) {
         meshMenu.markVisibleRead();
@@ -1893,7 +1916,8 @@ void renderIfNeeded()
             case Screen::Recorder:
             case Screen::Radio: audio.draw(display); break;
             case Screen::Notifications: notifications.draw(display); break;
-            case Screen::Files: files.draw(display); break;
+            case Screen::Files:
+            case Screen::Video: files.draw(display); break;
             case Screen::Export: exportMenu.draw(display); break;
             case Screen::Calculator: calculator.draw(display); break;
             case Screen::Mesh:
@@ -1934,6 +1958,8 @@ void renderIfNeeded()
     }
     lastDraw = millis();
     displayedPage = wifi.page();
+    if (pageTurn) Serial.printf("UI | %s | Full refresh from row %d\n", screenName(screen), first + 1);
+    displayedSettingsFirst = first;
     fullRedraw = false;
     redraw = false;
     headerRedraw = false;
@@ -2266,7 +2292,7 @@ void showScreen(Screen next, InputSource source)
     if (screen == Screen::Sms && (smsTx != SmsTx::Idle || smsDeleteEntry)) return;
     if (isAudioScreen(screen)) {
         audio.close();
-    } else if (screen == Screen::Files) {
+    } else if (isFileScreen(screen)) {
         files.close();
     }
     if (isMeshScreen(screen) && !meshMenu.close()) {
@@ -2315,8 +2341,8 @@ void showScreen(Screen next, InputSource source)
     } else if (isAudioScreen(next)) {
         audio.open(next == Screen::Radio ? AudioMenu::View::Radio :
                    next == Screen::Recorder ? AudioMenu::View::Recorder : AudioMenu::View::Settings);
-    } else if (next == Screen::Files) {
-        files.open();
+    } else if (isFileScreen(next)) {
+        files.open(next == Screen::Video);
     } else if (next == Screen::Export) {
         exportMenu.open();
     } else if (isReaderScreen(next)) {
@@ -2333,7 +2359,7 @@ void showScreen(Screen next, InputSource source)
         simPinBack = screen;
     } else if (next == Screen::Phone) {
         if (screen != Screen::Contacts && screen != Screen::SimPin) phoneMenu.open();
-        if (screen != Screen::SimPin) phoneBack = screen;
+        if (screen != Screen::SimPin && !phoneContactEditor) phoneBack = screen;
         phoneRefreshPending = !phoneMenu.busy();
     } else if (next == Screen::Sms) {
         if (screen != Screen::SimPin && screen != Screen::Contacts) smsMenu.open();
@@ -2349,6 +2375,7 @@ void showScreen(Screen next, InputSource source)
         lastGpsRefresh = millis();
         updateStatusBar(true);
     }
+    if (screen == Screen::Contacts) phoneContactEditor = false;
     if (screen == Screen::Locked || next == Screen::Locked) {
         settings.stopLightPreview();
         settings.setLightsSuspended(next == Screen::Locked);
@@ -2481,7 +2508,7 @@ void applyPhoneCall(PhoneMenu::Call next, const char* number = "",
     }
     if (next == Call::Active) phoneHistory.connected(millis());
     if (next == Call::Idle) phoneHistory.finish(millis());
-    phoneMenu.setCall(next, number);
+    phoneMenu.setCall(next, number, direction);
     if (screen != Screen::Phone && ((previous == Call::Idle) != (next == Call::Idle))) {
         redraw = headerRedraw = true;
         Serial.printf("Phone | Call overlay %s %s\n", next == Call::Idle ? "closed over" : "opened over",
@@ -2582,6 +2609,14 @@ void handlePhoneAction(PhoneMenu::Action action, InputSource source)
     case Action::Back: showScreen(phoneBack, source); return;
     case Action::Unlock: showScreen(Screen::SimPin, source); return;
     case Action::Refresh: phoneRefreshPending = true; return;
+    case Action::Contact:
+        if (const char* error = contactsMenu.openForNumber(phoneMenu.contactNumber())) {
+            phoneMenu.setNotice(error);
+        } else {
+            phoneContactEditor = true;
+            showScreen(Screen::Contacts, source);
+        }
+        return;
     case Action::ClearHistory:
         if (source != InputSource::Usb) phoneMenu.clearHistory();
         return;
@@ -2898,6 +2933,10 @@ void handleSmsAction(SmsMenu::Action action, InputSource source)
 
 void handleContactSelection(InputSource source)
 {
+    if (phoneContactEditor && !contactsMenu.editing()) {
+        showScreen(Screen::Phone, source);
+        return;
+    }
     const auto* contact = contactsMenu.takeSelectedNumber();
     if (!contact) return;
     if (contactsMenu.pickingRecipient()) {
@@ -3153,7 +3192,7 @@ void handleKey(Keypad::Key key, InputSource source)
         }
         return;
     }
-    if (screen == Screen::Files) {
+    if (isFileScreen(screen)) {
         handleFilesAction(files.handleKey(ch), source);
         return;
     }
@@ -3202,6 +3241,8 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::Recorder, source);
         } else if (ch == 'f') {
             showScreen(Screen::Files, source);
+        } else if (ch == 'i') {
+            showScreen(Screen::Video, source);
         } else if (ch == 'e' || ch == 'x') {
             const bool https = ch == 'e' && source == InputSource::Keyboard && heldShiftKeys;
             showScreen(https ? Screen::Web : Screen::Gemini, source);
@@ -3314,6 +3355,7 @@ void handleBezelBack()
         handleKey({27, 0, 0}, source);
     } else if (screen == Screen::Contacts && contactsMenu.editing()) {
         contactsMenu.handleKey(back, true);
+        handleContactSelection(source);
     } else if (isMeshScreen(screen) && meshMenu.editing()) {
         meshMenu.handleKey(back, true);
     } else {
@@ -3347,7 +3389,7 @@ void handleTouch()
         handlePhoneAction(phoneMenu.handleTap(touch.x, touch.y), InputSource::Touch);
         return;
     }
-    if (screen == Screen::Files && files.video().active()) {
+    if (isFileScreen(screen) && files.video().active()) {
         files.video().handleTap(touch.x, touch.y);
         return;
     }
@@ -3444,6 +3486,7 @@ void handleTouch()
         }
         break;
     case Screen::Files:
+    case Screen::Video:
         handleFilesAction(files.handleTap(touch.x, touch.y), InputSource::Touch);
         break;
     case Screen::Export:
@@ -3566,6 +3609,11 @@ void pollInputs()
             handleKey({shortcut, 0, 0}, InputSource::Usb);
         } else if (screen == Screen::Home && ch == '>') {
             handleKey({'x', 0, 0}, InputSource::Usb);
+        } else if (screen == Screen::Home && ch == '?') {
+            Serial.printf("Home | Tile %d/%d | %s\n", selectedApp + 1, AppCount,
+                          screenName(appScreen(homeLayout.appAt(selectedApp))));
+        } else if (screen == Screen::Home && raw == 'I') {
+            showScreen(Screen::Video, InputSource::Usb);
         } else if (screen == Screen::Home && raw == 'E') {
             showScreen(Screen::Web, InputSource::Usb);
         } else if (screen == Screen::Notepad || screen == Screen::Calendar ||
@@ -3653,7 +3701,7 @@ void pollInputs()
             } else if (ch > 0) {
                 handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
             }
-        } else if (screen == Screen::Files) {
+        } else if (isFileScreen(screen)) {
             if (ch == '?') {
                 files.printStatus();
             } else if (ch == 'x') {
@@ -3863,10 +3911,10 @@ void loop()
     if (weatherMenu.takeRedraw() && screen == Screen::WeatherPlace) {
         redraw = true;
     }
-    if (audio.takeRedraw() && (isAudioScreen(screen) || screen == Screen::Files)) {
+    if (audio.takeRedraw() && (isAudioScreen(screen) || isFileScreen(screen))) {
         redraw = true;
     }
-    if (files.takeRedraw() && screen == Screen::Files) {
+    if (files.takeRedraw() && isFileScreen(screen)) {
         redraw = true;
     }
     if (exportMenu.takeRedraw() && screen == Screen::Export) redraw = true;
