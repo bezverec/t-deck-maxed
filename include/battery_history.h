@@ -17,9 +17,12 @@ struct Page {
     bool newer = false;
 };
 
+enum class Metric : uint8_t { Percent, Voltage, Current, Remaining, Count };
+const char* unit(Metric metric);
+
 struct Point {
     uint32_t ageSeconds;
-    uint8_t percent;
+    int value;
     bool battery;
     bool joinNewer;
 };
@@ -30,13 +33,15 @@ struct Graph {
     Point points[Capacity]; // Most recent first.
     unsigned count;
     unsigned hours;
-    unsigned low, high;
+    Metric metric;
+    int low, high;
+    int axisMin, step; // Four equal intervals.
     bool bootOnly;
     bool truncated;
     const char* error;
 };
 
-void loadGraph(unsigned hours, time_t utc, uint32_t uptime);
+void loadGraph(unsigned hours, time_t utc, uint32_t uptime, Metric metric = Metric::Percent);
 const Graph& graph();
 void reportGraph();
 

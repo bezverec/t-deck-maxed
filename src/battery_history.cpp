@@ -144,19 +144,40 @@ bool number(const char* field, uint32_t& result)
     return true;
 }
 
+bool parseValue(const char* field, int& value)
+{
+    if (!field) return false;
+    const bool negative = chart.metric == Metric::Current && *field == '-';
+    uint32_t magnitude;
+    if (!number(field + (negative ? 1 : 0), magnitude) || magnitude > UINT16_MAX) return false;
+    value = negative ? -int(magnitude) : int(magnitude);
+    switch (chart.metric) {
+    case Metric::Percent: return value <= 100;
+    case Metric::Voltage: return value >= 2500 && value <= 4600;
+    case Metric::Current: return value >= INT16_MIN && value <= INT16_MAX;
+    case Metric::Remaining: return value < UINT16_MAX;
+    default: return false;
+    }
+}
+
 bool parsePoint(char* row, time_t utc, uint32_t uptime, bool thisBoot, Point& point, uint32_t& bootSeconds)
 {
-    uint32_t timestamp, percent;
+    uint32_t timestamp;
     if (!number(strsep(&row, ","), timestamp) || !number(strsep(&row, ","), bootSeconds)) return false;
     const char* state = strsep(&row, ",");
-    for (unsigned i = 0; i < 3; ++i) strsep(&row, ",");
-    if (!state || !number(strsep(&row, ","), percent) || percent > 100) return false;
+    const char* voltage = strsep(&row, ",");
+    const char* currentMa = strsep(&row, ",");
+    const char* remaining = strsep(&row, ",");
+    const char* percent = strsep(&row, ",");
+    const char* fields[] = {percent, voltage, currentMa, remaining};
+    int value;
+    if (!state || !parseValue(fields[unsigned(chart.metric)], value)) return false;
     int64_t age;
     if (utc > 0 && timestamp) age = static_cast<int64_t>(utc) - timestamp;
     else if (thisBoot) age = static_cast<int64_t>(uptime) - bootSeconds;
     else return false;
     if (age < 0 || age > chart.hours * 3600) return false;
-    point = {static_cast<uint32_t>(age), static_cast<uint8_t>(percent), !strcmp(state, "Battery"), false};
+    point = {static_cast<uint32_t>(age), value, !strcmp(state, "Battery"), false};
     return true;
 }
 
@@ -187,9 +208,10 @@ bool readGraph(int fd, time_t utc, uint32_t uptime)
                 point.joinNewer = gap > 0 && gap <= 450 && elapsed > 0 &&
                                   elapsed >= gap - 30 && elapsed <= gap + 30;
             }
+            if (!chart.count) chart.low = chart.high = point.value;
             chart.points[chart.count++] = point;
-            chart.low = std::min(chart.low, unsigned(point.percent));
-            chart.high = std::max(chart.high, unsigned(point.percent));
+            chart.low = std::min(chart.low, point.value);
+            chart.high = std::max(chart.high, point.value);
             previousUptime = bootSeconds;
             continuous = true;
         }
@@ -197,14 +219,49 @@ bool readGraph(int fd, time_t utc, uint32_t uptime)
     chart.truncated = end > Start && chart.count == Graph::Capacity;
     return true;
 }
+
+void setScale()
+{
+    if (chart.metric == Metric::Percent) {
+        chart.axisMin = 0;
+        chart.step = 25;
+        return;
+    }
+    // Choose integral ticks on a 1/2/5 scale, rounding down even for negative current.
+    for (int base = 1; ; base *= 10) {
+        for (int factor : {1, 2, 5}) {
+            const int step = base * factor;
+            int bottom = (chart.low < 0 ? chart.low - step + 1 : chart.low) / step * step;
+            const int spare = bottom + 4 * step - chart.high;
+            if (spare < 0) continue;
+            bottom -= (spare / (2 * step)) * step;
+            if (chart.metric != Metric::Current) bottom = std::max(0, bottom);
+            chart.axisMin = bottom;
+            chart.step = step;
+            return;
+        }
+    }
+}
 }
 
 const Graph& graph() { return chart; }
 
-void loadGraph(unsigned hours, time_t utc, uint32_t uptime)
+const char* unit(Metric metric)
 {
-    chart.count = chart.high = 0;
-    chart.low = 100;
+    switch (metric) {
+    case Metric::Percent: return "%";
+    case Metric::Voltage: return "mV";
+    case Metric::Current: return "mA";
+    case Metric::Remaining: return "mAh";
+    default: return "";
+    }
+}
+
+void loadGraph(unsigned hours, time_t utc, uint32_t uptime, Metric metric)
+{
+    chart.count = 0;
+    chart.low = chart.high = 0;
+    chart.metric = metric < Metric::Count ? metric : Metric::Percent;
     chart.hours = hours;
     chart.bootOnly = utc <= 0;
     chart.truncated = false;
@@ -222,20 +279,22 @@ void loadGraph(unsigned hours, time_t utc, uint32_t uptime)
     else if (!readGraph(fd, utc, uptime)) chart.error = "SD read failed";
     close(fd);
     if (chart.error) chart.count = 0;
+    if (chart.count) setScale();
 }
 
 void reportGraph()
 {
-    Serial.printf("Battery graph | %uh | %u samples | %s | %s\n", chart.hours, chart.count,
-                  chart.bootOnly ? "Uptime" : "UTC", chart.error ? chart.error : "OK");
+    const char* suffix = unit(chart.metric);
+    Serial.printf("Battery graph | %uh | %u samples | %s | %s | %s\n", chart.hours, chart.count,
+                  chart.bootOnly ? "Uptime" : "UTC", chart.error ? chart.error : "OK", suffix);
     if (chart.count) {
         unsigned battery = 0, lines = 0;
         for (unsigned i = 0; i < chart.count; ++i) {
             battery += chart.points[i].battery;
             lines += chart.points[i].joinNewer;
         }
-        Serial.printf("Battery graph | Latest %u%% | Low %u%% | High %u%% | On battery %u | Segments %u | Age %u s\n",
-                      unsigned(chart.points[0].percent), chart.low, chart.high, battery, lines,
+        Serial.printf("Battery graph | Latest %d%s | Low %d%s | High %d%s | On battery %u | Segments %u | Age %u s\n",
+                      chart.points[0].value, suffix, chart.low, suffix, chart.high, suffix, battery, lines,
                       unsigned(chart.points[0].ageSeconds));
     }
 }
