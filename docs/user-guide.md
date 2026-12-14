@@ -268,6 +268,10 @@ Open Diagnostics from Home or press **D** from the Wi-Fi list or IP screen. Pres
 
 Open **Diagnostics → B Battery history** to see six readings at a time, newest first. Tap **P Older** or **Q Newer** to change pages, or press the corresponding key. **R Latest** and **Enter** reload the latest readings. **Del** returns to Diagnostics.
 
+Tap **G Graph** or press **G** to plot the recorded battery percentage over the last 24 hours. **T** cycles through 6 hours, 1 hour and 24 hours. The button shows the next range. The horizontal axis shows time before the latest refresh. The black strip below the curve marks samples taken on battery power. The curve includes readings on external power as well. A break in the line can indicate a restart, a missing reading or a clock adjustment.
+
+The graph shows the most recent level, minimum and maximum in the selected window. It refreshes after each sample. Use **R** or **Enter** to refresh immediately and **G** or **Del** to return to the list. The graph checks up to 384 recent rows. With the clock unset it uses elapsed time from the current boot only. Over USB, send `g?` from the history list to check the graph, then `t?` to switch ranges.
+
 With microSD mounted, the device appends a reading to `/battery.csv` at startup and every five minutes while running. The timer stays active in both lock modes. Logging while locked still needs field testing. The latest page refreshes after a sample. Older pages stay in place while you read. Logging continues across restarts in the same file. Without a card, missed readings are skipped. Use **Files → Rescan** after inserting a card. If the file has an unfamiliar header, move it to a different name on a computer before trying again.
 
 To study discharge, filter the CSV to rows with `power` set to `Battery`. The other rows distinguish charging, completed charging, external power and unknown status. Each row includes the following measurements.

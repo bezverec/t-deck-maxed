@@ -17,6 +17,29 @@ struct Page {
     bool newer = false;
 };
 
+struct Point {
+    uint32_t ageSeconds;
+    uint8_t percent;
+    bool battery;
+    bool joinNewer;
+};
+
+struct Graph {
+    // A full day needs 289 readings including both endpoints. Allow extra boot samples.
+    static constexpr unsigned Capacity = 384;
+    Point points[Capacity]; // Most recent first.
+    unsigned count;
+    unsigned hours;
+    unsigned low, high;
+    bool bootOnly;
+    bool truncated;
+    const char* error;
+};
+
+void loadGraph(unsigned hours, time_t utc, uint32_t uptime);
+const Graph& graph();
+void reportGraph();
+
 enum class Direction { Latest, Older, Newer };
 int64_t deadline();
 void sample(int64_t nowUs, time_t utc, const PowerStatus& power);

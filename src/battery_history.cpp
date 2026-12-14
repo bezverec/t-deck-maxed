@@ -15,6 +15,9 @@ constexpr char Header[] = "utc_s,uptime_s,power,voltage_mV,current_mA,remaining_
 constexpr long Start = sizeof(Header) - 1;
 int64_t nextUs = 0;
 Page current;
+Graph chart;
+unsigned savedThisBoot = 0;
+long savedEnd = 0;
 const char* writeError = nullptr;
 const char* readError = nullptr;
 
@@ -52,6 +55,10 @@ const char* appendRow(int fd, const char* row, size_t length)
     }
     if (write(fd, row, length) != static_cast<ssize_t>(length) || fsync(fd) != 0)
         return "SD write failed";
+    // Unsynchronised rows are only comparable within this boot and this file.
+    if (end != savedEnd) savedThisBoot = 0;
+    savedEnd = lseek(fd, 0, SEEK_CUR);
+    ++savedThisBoot;
     return nullptr;
 }
 
@@ -82,7 +89,7 @@ const char* save(int64_t nowUs, time_t utc, const PowerStatus& power)
 }
 
 // Read only the window next to the requested page, even after months of logging.
-bool readRows(int fd, Direction direction, long anchor)
+bool readRows(int fd, Direction direction, long anchor, Page& result)
 {
     const long size = lseek(fd, 0, SEEK_END);
     if (size < Start) return false;
@@ -93,24 +100,25 @@ bool readRows(int fd, Direction direction, long anchor)
     const long length = forward ? std::min(size - start, static_cast<long>(sizeof(buffer))) : anchor - start;
     if (start < Start || length < 0 || lseek(fd, start, SEEK_SET) != start ||
         read(fd, buffer, length) != length) return false;
-    current.begin = current.end = anchor;
+    result.count = 0;
+    result.begin = result.end = anchor;
     long pos = forward ? 0 : length;
-    while (current.count < PageSize && (forward ? pos < length : pos > 0)) {
+    while (result.count < PageSize && (forward ? pos < length : pos > 0)) {
         long first = pos, last = pos;
         if (forward) {
             while (last < length && buffer[last] != '\n') ++last;
             if (last < length) ++last;
             pos = last;
-            current.end = start + last;
+            result.end = start + last;
         } else {
             --first;
             while (first > 0 && buffer[first - 1] != '\n') --first;
             pos = first;
-            current.begin = start + first;
+            result.begin = start + first;
         }
         if (last > first && buffer[last - 1] == '\n') --last;
         if (last - first >= RowSize) return false;
-        char* row = current.rows[current.count++];
+        char* row = result.rows[result.count++];
         const size_t bytes = last - first;
         memcpy(row, buffer + first, bytes);
         row[bytes] = 0;
@@ -118,11 +126,118 @@ bool readRows(int fd, Direction direction, long anchor)
             strspn(row, "0123456789,-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") != bytes)
             row[0] = 0;
     }
-    if (forward) std::reverse(current.rows, current.rows + current.count);
-    current.older = current.begin > Start;
-    current.newer = current.end < size;
+    if (forward) std::reverse(result.rows, result.rows + result.count);
+    result.older = result.begin > Start;
+    result.newer = result.end < size;
     return true;
 }
+
+bool number(const char* field, uint32_t& result)
+{
+    if (!field || !*field) return false;
+    result = 0;
+    for (; *field; ++field) {
+        const unsigned digit = *field - '0';
+        if (digit > 9 || result > (UINT32_MAX - digit) / 10) return false;
+        result = result * 10 + digit;
+    }
+    return true;
+}
+
+bool parsePoint(char* row, time_t utc, uint32_t uptime, bool thisBoot, Point& point, uint32_t& bootSeconds)
+{
+    uint32_t timestamp, percent;
+    if (!number(strsep(&row, ","), timestamp) || !number(strsep(&row, ","), bootSeconds)) return false;
+    const char* state = strsep(&row, ",");
+    for (unsigned i = 0; i < 3; ++i) strsep(&row, ",");
+    if (!state || !number(strsep(&row, ","), percent) || percent > 100) return false;
+    int64_t age;
+    if (utc > 0 && timestamp) age = static_cast<int64_t>(utc) - timestamp;
+    else if (thisBoot) age = static_cast<int64_t>(uptime) - bootSeconds;
+    else return false;
+    if (age < 0 || age > chart.hours * 3600) return false;
+    point = {static_cast<uint32_t>(age), static_cast<uint8_t>(percent), !strcmp(state, "Battery"), false};
+    return true;
+}
+
+bool readGraph(int fd, time_t utc, uint32_t uptime)
+{
+    long end = lseek(fd, 0, SEEK_END);
+    if (end < Start) return false;
+    const unsigned sessionRows = end == savedEnd ? savedThisBoot : 0;
+    Page batch;
+    unsigned scanned = 0;
+    uint32_t previousUptime = 0;
+    bool continuous = false;
+    while (end > Start && scanned < Graph::Capacity) {
+        if (!readRows(fd, Direction::Older, end, batch) || batch.begin >= end) return false;
+        end = batch.begin;
+        for (unsigned i = 0; i < batch.count && scanned < Graph::Capacity; ++i, ++scanned) {
+            Point point;
+            uint32_t bootSeconds;
+            if (!parsePoint(batch.rows[i], utc, uptime, scanned < sessionRows, point, bootSeconds)) {
+                continuous = false;
+                continue;
+            }
+            if (continuous) {
+                const Point& newer = chart.points[chart.count - 1];
+                const int gap = int(point.ageSeconds) - int(newer.ageSeconds);
+                // A restart, a missing sample or a clock correction breaks the trace.
+                const int64_t elapsed = static_cast<int64_t>(previousUptime) - bootSeconds;
+                point.joinNewer = gap > 0 && gap <= 450 && elapsed > 0 &&
+                                  elapsed >= gap - 30 && elapsed <= gap + 30;
+            }
+            chart.points[chart.count++] = point;
+            chart.low = std::min(chart.low, unsigned(point.percent));
+            chart.high = std::max(chart.high, unsigned(point.percent));
+            previousUptime = bootSeconds;
+            continuous = true;
+        }
+    }
+    chart.truncated = end > Start && chart.count == Graph::Capacity;
+    return true;
+}
+}
+
+const Graph& graph() { return chart; }
+
+void loadGraph(unsigned hours, time_t utc, uint32_t uptime)
+{
+    chart.count = chart.high = 0;
+    chart.low = 100;
+    chart.hours = hours;
+    chart.bootOnly = utc <= 0;
+    chart.truncated = false;
+    chart.error = nullptr;
+    if (!CardRecordings::mounted()) {
+        chart.error = "No microSD";
+        return;
+    }
+    const int fd = open(Path, O_RDONLY);
+    if (fd < 0) {
+        chart.error = errno == ENOENT ? "No battery.csv yet" : "SD read failed";
+        return;
+    }
+    if (!validHeader(fd)) chart.error = "Check battery.csv header";
+    else if (!readGraph(fd, utc, uptime)) chart.error = "SD read failed";
+    close(fd);
+    if (chart.error) chart.count = 0;
+}
+
+void reportGraph()
+{
+    Serial.printf("Battery graph | %uh | %u samples | %s | %s\n", chart.hours, chart.count,
+                  chart.bootOnly ? "Uptime" : "UTC", chart.error ? chart.error : "OK");
+    if (chart.count) {
+        unsigned battery = 0, lines = 0;
+        for (unsigned i = 0; i < chart.count; ++i) {
+            battery += chart.points[i].battery;
+            lines += chart.points[i].joinNewer;
+        }
+        Serial.printf("Battery graph | Latest %u%% | Low %u%% | High %u%% | On battery %u | Segments %u | Age %u s\n",
+                      unsigned(chart.points[0].percent), chart.low, chart.high, battery, lines,
+                      unsigned(chart.points[0].ageSeconds));
+    }
 }
 
 int64_t deadline() { return nextUs; }
@@ -152,7 +267,7 @@ void load(Direction direction)
         return;
     }
     if (!validHeader(fd)) readError = "Check battery.csv header";
-    else if (!readRows(fd, direction, anchor)) {
+    else if (!readRows(fd, direction, anchor, current)) {
         current = {};
         readError = "SD read failed";
     }

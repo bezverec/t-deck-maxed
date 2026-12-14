@@ -120,7 +120,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.57.00";
+constexpr char FirmwareVersion[] = "v00.58.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -132,10 +132,15 @@ constexpr Ui::Rect NetworkTestsButton{86, 246, 68, 34};
 constexpr Ui::Rect CellularButton{160, 246, 68, 34};
 constexpr Ui::Rect DisplayTestButton{160, 284, 68, 32};
 constexpr Ui::Rect BatteryLogButton{12, 284, 142, 32};
-constexpr Ui::Rect LogNewer{12, 244, 104, 32};
-constexpr Ui::Rect LogOlder{124, 244, 104, 32};
+constexpr Ui::Rect LogNewer{12, 244, 68, 32};
+constexpr Ui::Rect LogGraph{86, 244, 68, 32};
+constexpr Ui::Rect LogOlder{160, 244, 68, 32};
 constexpr Ui::Rect LogBack{12, 282, 104, 32};
 constexpr Ui::Rect LogLatest{124, 282, 104, 32};
+constexpr Ui::Rect GraphList{12, 282, 68, 32};
+constexpr Ui::Rect GraphRange{86, 282, 68, 32};
+constexpr Ui::Rect GraphRefresh{160, 282, 68, 32};
+bool graphVisible = false;
 constexpr Ui::Rect CellularAuto{12, 208, 104, 35};
 constexpr Ui::Rect CellularLte{124, 208, 104, 35};
 constexpr Ui::Rect CellularBack{12, 266, 104, 35};
@@ -1598,8 +1603,92 @@ void drawDiagnostics()
     Ui::button(display, DisplayTestButton, "V Display");
 }
 
+void refreshBatteryGraph(unsigned hours)
+{
+    BatteryHistory::loadGraph(hours, DeviceClock::utcNow(), esp_timer_get_time() / 1000000);
+    redraw = true;
+}
+
+void drawBatteryGraph()
+{
+    const auto& graph = BatteryHistory::graph();
+    display.setTextSize(1);
+    if (!graph.count) {
+        display.setCursor(12, 65);
+        display.printf("Last %uh", graph.hours);
+        drawLine(110, graph.error ? graph.error : "No readings in this time range.");
+        drawLine(130, graph.error ? "Check microSD and tap Refresh." :
+                 graph.bootOnly ? "Clock unset. This boot only." : "Try a longer range or refresh.");
+    } else {
+        display.setTextSize(2);
+        display.setCursor(12, 48);
+        display.printf("%u%%", unsigned(graph.points[0].percent));
+        display.setTextSize(1);
+        display.setCursor(12, 68);
+        display.print("Latest");
+        display.setCursor(90, 48);
+        display.printf("Last %uh   %u sample%s", graph.hours, graph.count, graph.count == 1 ? "" : "s");
+        display.setCursor(90, 65);
+        display.printf("Low %u%%   High %u%%", graph.low, graph.high);
+
+        constexpr int left = 40, width = 180, bottom = 201, height = 112;
+        const unsigned span = graph.hours * 3600;
+        for (int tick = 0; tick <= 4; ++tick) {
+            const int y = bottom - tick * height / 4;
+            display.setCursor(12, y - 4);
+            display.printf("%3d%%", tick * 25);
+            for (int x = left; x <= left + width; x += 4) display.drawPixel(x, y, GxEPD_BLACK);
+        }
+        const int steps = graph.hours == 6 ? 3 : 4;
+        for (int tick = 0; tick <= steps; ++tick) {
+            const int x = left + tick * width / steps;
+            for (int py = bottom - height; py <= bottom; py += 4) display.drawPixel(x, py, GxEPD_BLACK);
+            display.setCursor(x - 10, bottom + 16);
+            if (tick == steps) display.print("Now");
+            else if (graph.hours == 1) display.printf("-%dm", (steps - tick) * 15);
+            else display.printf("-%uh", (steps - tick) * graph.hours / steps);
+        }
+        int previousX = 0, previousY = 0;
+        for (unsigned i = 0; i < graph.count; ++i) {
+            const auto& point = graph.points[i];
+            const int x = left + width - (point.ageSeconds * width + span / 2) / span;
+            const int y = bottom - (point.percent * height + 50) / 100;
+            if (point.joinNewer) {
+                display.drawLine(x, y, previousX, previousY, GxEPD_BLACK);
+                display.drawLine(x, y + 1, previousX, previousY + 1, GxEPD_BLACK);
+            }
+            display.fillRect(x - 1, y - 1, 3, 3, GxEPD_BLACK);
+            if (point.battery) {
+                const int bar = point.joinNewer && graph.points[i - 1].battery ? previousX - x + 1 : 1;
+                display.fillRect(x, bottom + 6, bar, 5, GxEPD_BLACK);
+            }
+            previousX = x;
+            previousY = y;
+        }
+        display.fillRect(12, 239, 16, 5, GxEPD_BLACK);
+        display.setCursor(34, 238);
+        display.print("On battery");
+        display.setCursor(120, 238);
+        const unsigned minutes = graph.points[0].ageSeconds / 60;
+        if (minutes >= 60) display.printf("Last %uh %um ago", minutes / 60, minutes % 60);
+        else if (minutes) display.printf("Last %um ago", minutes);
+        else display.print("Just now");
+        if (graph.bootOnly) drawLine(259, "Clock unset. This boot only.");
+        else if (graph.truncated) drawLine(259, "Showing latest samples only.");
+        else if (graph.count == 1) drawLine(259, "One sample. Logging every 5 min.");
+        else drawLine(259, "Gaps mark breaks in the log.");
+    }
+    Ui::button(display, GraphList, "G List");
+    Ui::button(display, GraphRange, graph.hours == 24 ? "T 6h" : graph.hours == 6 ? "T 1h" : "T 24h");
+    Ui::button(display, GraphRefresh, "R Refresh");
+}
+
 void drawBatteryLog()
 {
+    if (graphVisible) {
+        drawBatteryGraph();
+        return;
+    }
     const auto& page = BatteryHistory::page();
     display.setTextSize(1);
     drawLine(45, BatteryHistory::status());
@@ -1638,6 +1727,7 @@ void drawBatteryLog()
         display.printf("%5.5s mV  %6.6s mA  %5.5s mAh", field[3], field[4], field[5]);
     }
     if (page.newer) Ui::button(display, LogNewer, "Q Newer");
+    Ui::button(display, LogGraph, "G Graph");
     if (page.older) Ui::button(display, LogOlder, "P Older");
     Ui::button(display, LogBack, "Del Back");
     Ui::button(display, LogLatest, "R Latest");
@@ -2221,6 +2311,7 @@ void showScreen(Screen next, InputSource source)
     } else if (next == Screen::NetworkDiagnostics) {
         networkDiagnostics.open();
     } else if (next == Screen::BatteryLog) {
+        graphVisible = false;
         CardRecordings::mount();
         BatteryHistory::load();
     } else if (next == Screen::Cellular) {
@@ -2965,7 +3056,20 @@ void handleKey(Keypad::Key key, InputSource source)
         return;
     }
     if (screen == Screen::BatteryLog) {
-        if (ch == Keypad::Delete || ch == 27) {
+        if (graphVisible) {
+            if (ch == 'g' || ch == Keypad::Delete || ch == 27) {
+                graphVisible = false;
+                if (!BatteryHistory::page().newer) BatteryHistory::load();
+                redraw = true;
+            } else if (ch == 't' || ch == 'r' || ch == Keypad::Enter) {
+                CardRecordings::mount();
+                const unsigned hours = BatteryHistory::graph().hours;
+                refreshBatteryGraph(ch == 't' ? (hours == 24 ? 6 : hours == 6 ? 1 : 24) : hours);
+            }
+        } else if (ch == 'g') {
+            graphVisible = true;
+            refreshBatteryGraph(24);
+        } else if (ch == Keypad::Delete || ch == 27) {
             showScreen(Screen::Diagnostics, source);
         } else if (ch == 'q' || ch == 'p' || ch == 'r' || ch == Keypad::Enter) {
             if (ch == 'r' || ch == Keypad::Enter) CardRecordings::mount();
@@ -3366,7 +3470,12 @@ void handleTouch()
         }
         break;
     case Screen::BatteryLog:
-        if (LogBack.contains(touch.x, touch.y)) handleKey({Keypad::Delete, 0, 0}, InputSource::Touch);
+        if (graphVisible) {
+            if (GraphList.contains(touch.x, touch.y)) handleKey({'g', 0, 0}, InputSource::Touch);
+            else if (GraphRange.contains(touch.x, touch.y)) handleKey({'t', 0, 0}, InputSource::Touch);
+            else if (GraphRefresh.contains(touch.x, touch.y)) handleKey({'r', 0, 0}, InputSource::Touch);
+        } else if (LogGraph.contains(touch.x, touch.y)) handleKey({'g', 0, 0}, InputSource::Touch);
+        else if (LogBack.contains(touch.x, touch.y)) handleKey({Keypad::Delete, 0, 0}, InputSource::Touch);
         else if (LogLatest.contains(touch.x, touch.y)) handleKey({'r', 0, 0}, InputSource::Touch);
         else if (LogNewer.contains(touch.x, touch.y)) handleKey({'q', 0, 0}, InputSource::Touch);
         else if (LogOlder.contains(touch.x, touch.y)) handleKey({'p', 0, 0}, InputSource::Touch);
@@ -3494,7 +3603,8 @@ void pollInputs()
         } else if (screen == Screen::SimPin || (screen == Screen::Diagnostics && ch == 's')) {
             handleKey({static_cast<char>(ch), 0, 0}, InputSource::Usb);
         } else if (screen == Screen::BatteryLog || (screen == Screen::Diagnostics && raw == 'B')) {
-            if (ch == '?') BatteryHistory::report();
+            if (ch == '?' && graphVisible) BatteryHistory::reportGraph();
+            else if (ch == '?') BatteryHistory::report();
             else if (ch > 0) handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
         } else if (screen == Screen::DisplayTest || (screen == Screen::Diagnostics && ch == 'v')) {
             if (ch == '?') displayTest.report();
@@ -3785,7 +3895,9 @@ void loop()
     if (logDue) {
         // SD shares SPI with e-paper and LoRa. Only access it here, outside BUSY callbacks.
         BatteryHistory::sample(nowUs, DeviceClock::utcNow(), power);
-        if (screen == Screen::BatteryLog && !BatteryHistory::page().newer) {
+        if (screen == Screen::BatteryLog && graphVisible) {
+            refreshBatteryGraph(BatteryHistory::graph().hours);
+        } else if (screen == Screen::BatteryLog && !BatteryHistory::page().newer) {
             BatteryHistory::load();
             redraw = true;
         }
