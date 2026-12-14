@@ -159,6 +159,11 @@ void AudioMenu::stopNotification()
     if (notificationPlaying()) finishNotification("stopped");
 }
 
+void AudioMenu::stepVolume(bool up)
+{
+    adjustVolume(up ? VolumeStep : -VolumeStep);
+}
+
 void AudioMenu::adjustVolume(int step)
 {
     const uint8_t updated = std::max(0, std::min(100, volume_ + step));

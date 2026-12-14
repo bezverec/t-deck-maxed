@@ -13,7 +13,7 @@
 4. Weather. The lock screen shows cached current conditions and a three-day forecast for a city found by name, a preset city, or GPS location. [Open-Meteo Forecast API](https://open-meteo.com/en/docs) · [Geocoding API](https://open-meteo.com/en/docs/geocoding-api)
 5. Internet radio. Audio streams four built-in Czech Radio stations over Wi-Fi using the shared volume and output controls.
 6. Games and experiments.
-   - E-paper video. **Diagnostics → Display test** compares full-area and small-window updates. Files plays TMV1 clips from microSD at one frame per second with optional 16 kHz mono sound. Test longer clips, audio sync and ghosting on the device.
+   - E-paper video. **Diagnostics → Display test** compares full-area and small-window updates. Files supports 1 fps TMV1 and experimental 2 fps TMV2 with optional 16 kHz mono sound, volume controls and seeking. Test longer clips, audio sync and ghosting on the device.
    - Web reader. The prototype opens articles and plain text or simple HTML, follows links, keeps a short back history, and supports custom HTTPS domains. Explore extracting the main article from more layouts, handling controlled redirects, and reading longer documents.
    - Gemini. The reader displays Gemtext and plain text, follows Gemini links, and keeps a short back history. First-visit trust and certificate change warnings also apply when opening links.
    - Offline reading. Web and Gemini can save, open, and delete copies on microSD. Explore streaming larger documents to the card and paging from disk within explicit download and storage limits.

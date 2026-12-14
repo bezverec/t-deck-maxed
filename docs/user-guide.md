@@ -111,13 +111,29 @@ Convert a local clip on a computer with Python 3 and FFmpeg 8 (including `ffprob
 
 ```sh
 python tools/convert_tmv.py input.mp4 clip.tmv
+python tools/convert_tmv.py input.mp4 clip-2fps.tmv --fps 2
 ```
 
-The converter fits the picture into 320 × 240, preserves its aspect ratio and adds white margins. Add `--portrait` for 240 × 320, `--silent` to omit audio or `--threshold` for clean black-and-white line art without dithering. It uses the first video and audio tracks. Short, high-contrast clips work best. Videos are limited to 12 hours. Allow temporary disk space for the output and uncompressed audio.
+The default is 1 fps. Use `--fps 2` for experimental playback on v00.56.00 or later. Both versions use the same audio rate. The converter fits the picture into 320 × 240, preserves its aspect ratio and adds white margins. Add `--portrait` for 240 × 320, `--silent` to omit audio or `--threshold` for clean black-and-white line art without dithering. It uses the first video and audio tracks. Short, high-contrast clips work best. The maximum length is 12 hours and the file must be smaller than 2 GiB. Allow temporary disk space for the output and uncompressed audio.
 
-Copy the `.tmv` file to microSD and open the **V** entry in Files. Landscape clips use the whole screen with the keyboard on the right. **Enter** or a tap pauses. While paused, tap the center to resume or the left and right thirds to seek five seconds. **Q/P** seek while playing or paused. **Del** or the left bezel button returns to the selected file. Incoming calls stop playback. Set the volume and speaker or headphones in Audio before opening the clip. USB `?` reports the frame and audio sample position.
+Copy the `.tmv` file to microSD and open the **V** entry in Files. Landscape clips use the whole screen with the keyboard on the right. Incoming calls stop playback.
 
-The e-paper updates once per second with a periodic full refresh that flashes. The player buffers four seconds in PSRAM and follows the audio clock when sound is enabled. TMV1 uses a 16-byte little-endian header (`<4sHHII` for magic `TMV1`, width, height, frame count and audio rate). Each second contains 9,600 bytes of row-major bitmap data, most significant bit first, with 1 for black. At 16,000 Hz this is followed by 32,000 bytes of signed 16-bit little-endian mono PCM. A rate of zero omits the audio. One minute takes about 2.50 MB with audio or 0.58 MB silent.
+| Action | Keyboard | Touch |
+|---|---|---|
+| Pause or resume | **Enter** | Tap the playing video, then **Enter Play** to resume |
+| Seek five seconds back or forward | **Q/P** | Pause and tap **-5s** or **+5s** |
+| Jump to a scene | | Pause and tap the timeline |
+| Lower or raise volume | **A/D** | Pause and tap **Vol -** or **Vol +** |
+| Return to Files | **Del** | Left bezel button |
+
+Volume changes in steps of ten percentage points and shares the saved Audio setting. Silent clips hide the volume controls. The player buffers four seconds in PSRAM and follows the audio clock when sound is enabled. The screen flashes periodically for a full refresh. At 2 fps the player skips late pictures when the display cannot keep up. USB `?` reports the source rate, frame, audio sample position and skipped frames. At the end, compare the presented count and playback time for an uninterrupted run.
+
+Both formats use a 16-byte little-endian header (`<4sHHII` for magic, width, height, frame count and audio rate). Each frame contains 9,600 bytes of row-major bitmap data, most significant bit first, with 1 for black. At 16,000 Hz, each bitmap is followed by signed 16-bit little-endian mono PCM. A rate of zero omits the audio.
+
+| Magic | Frame duration | PCM bytes per frame | MB per minute with audio |
+|---|---:|---:|---:|
+| TMV1 | 1 s | 32,000 | 2.50 |
+| TMV2 | 0.5 s | 16,000 | 3.07 |
 
 Select an **EPUB** file in Files to read it offline. Use **Prev/Next** or **Q/P** to turn pages and continue across chapter boundaries. **Enter** also moves forward. **Back** or **Del** returns to the selected file. The reader opens reflowable EPUBs with XHTML chapters, displays text in the built-in font, and reads one chapter at a time. The prototype supports ZIP files up to 32 MiB and uncompressed chapters up to 256 KiB. Books with encryption metadata, including obfuscated fonts, and fixed-layout books can be rejected. USB serial `?` reports chapter and page while a book is open.
 

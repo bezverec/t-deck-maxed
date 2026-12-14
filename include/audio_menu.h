@@ -29,6 +29,8 @@ public:
     void stopVideoAudio();
     int writeVideoAudio(const int16_t* samples, size_t count);
     bool muted() const { return volume_ == 0; }
+    unsigned volume() const { return volume_; }
+    void stepVolume(bool up);
     bool usesSpeaker() const { return !headphones_; }
     bool playNotification(NotificationSound sound, bool priority);
     bool notificationPlaying() const { return state_ == State::Notification; }

@@ -25,9 +25,11 @@ public:
     void presented();
 
 private:
-    static constexpr unsigned Slots = 4;
+    static constexpr unsigned BufferSeconds = 4;
     static constexpr unsigned BitmapBytes = 9600;
-    uint8_t* record(unsigned index) const { return buffer_ + (index % Slots) * stride_; }
+    unsigned slots() const { return BufferSeconds * fps_; }
+    unsigned durationMs() const { return count_ * frameMs_; }
+    uint8_t* record(unsigned index) const { return buffer_ + (index % slots()) * stride_; }
     unsigned positionMs() const;
     void reposition(unsigned ms, bool paused);
     bool fill(unsigned first);
@@ -35,9 +37,12 @@ private:
     FILE* file_ = nullptr;
     uint8_t* buffer_ = nullptr;
     unsigned width_ = 0, height_ = 0, stride_ = 0, count_ = 0;
+    unsigned fps_ = 1, frameMs_ = 1000, samplesPerFrame_ = 0;
     unsigned nextRead_ = 0, frame_ = 0, partials_ = 0;
-    unsigned shown_ = 0;
+    unsigned shown_ = 0, skipped_ = 0;
+    uint32_t playedMs_ = 0;
     unsigned offsetMs_ = 0, samples_ = 0;
     uint32_t started_ = 0, lastSample_ = 0;
     bool sound_ = false, paused_ = false, reset_ = false, dirty_ = false, failed_ = false;
+    bool showVolume_ = false;
 };
