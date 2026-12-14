@@ -3,13 +3,16 @@
 #include <Adafruit_GFX.h>
 
 #include "epub_reader.h"
+#include "video_player.h"
 
 class AudioMenu;
 
 class FilesMenu {
 public:
     enum class Action { Stay, Close, Export };
-    explicit FilesMenu(AudioMenu& audio) : audio_(audio) {}
+    explicit FilesMenu(AudioMenu& audio) : audio_(audio), video_(audio) {}
+    VideoPlayer& video() { return video_; }
+    void stopVideo(const char* notice);
 
     void open();
     void close();
@@ -34,6 +37,7 @@ private:
     bool back();
 
     AudioMenu& audio_;
+    VideoPlayer video_;
     EpubReader epub_;
     char folder_[PathSize];
     Entry entries_[PageSize];

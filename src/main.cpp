@@ -28,6 +28,7 @@
 #include "contacts_menu.h"
 #include "device_clock.h"
 #include "device_settings.h"
+#include "display_benchmark.h"
 #include "export_menu.h"
 #include "files_menu.h"
 #include "gps_status.h"
@@ -81,6 +82,7 @@ ContactsMenu contactsMenu;
 HomeLayout homeLayout;
 WebReader webReader;
 NetworkDiagnostics networkDiagnostics;
+DisplayBenchmark displayTest;
 SimPinMenu simPinMenu;
 PhoneHistory phoneHistory;
 PhoneMenu phoneMenu(phoneHistory);
@@ -89,7 +91,7 @@ ExportMenu exportMenu(phoneHistory, smsMenu);
 enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
                     Files, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
                     ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, Sms, PowerOff, Clock, Locked, Notifications,
-                    Messages, Weather, Notepad, Calendar, Reminders, Export, Gemini };
+                    Messages, Weather, Notepad, Calendar, Reminders, Export, Gemini, DisplayTest };
 enum class InputSource { Keyboard, Touch, Bezel, Usb };
 enum class PowerOffChoice { Cancel, Confirm, Shutdown };
 Screen screen = Screen::Home;
@@ -117,7 +119,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.53.02";
+constexpr char FirmwareVersion[] = "v00.55.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -127,6 +129,7 @@ std::array<unsigned, 4> displayedNotifications{};
 constexpr Ui::Rect RefreshButton{12, 246, 68, 34};
 constexpr Ui::Rect NetworkTestsButton{86, 246, 68, 34};
 constexpr Ui::Rect CellularButton{160, 246, 68, 34};
+constexpr Ui::Rect DisplayTestButton{160, 284, 68, 32};
 constexpr Ui::Rect CellularAuto{12, 208, 104, 35};
 constexpr Ui::Rect CellularLte{124, 208, 104, 35};
 constexpr Ui::Rect CellularBack{12, 266, 104, 35};
@@ -888,6 +891,7 @@ const char* screenName(Screen page)
     case Screen::Wifi: return "Wi-Fi";
     case Screen::Diagnostics: return "Diagnostics";
     case Screen::NetworkDiagnostics: return "Network tests";
+    case Screen::DisplayTest: return "Display test";
     case Screen::SimPin: return "Unlock SIM";
     case Screen::Cellular: return "Cellular";
     case Screen::Phone: return "Phone";
@@ -1304,6 +1308,7 @@ void drawAppIcon(Screen app, int x, int y)
         display.drawFastVLine(x, y - 15, 16, GxEPD_BLACK);
         break;
     case Screen::Home:
+    case Screen::DisplayTest:
     case Screen::NetworkDiagnostics:
     case Screen::Ntp:
     case Screen::ManualClock:
@@ -1579,8 +1584,9 @@ void drawDiagnostics()
     Ui::button(display, NetworkTestsButton, "Network");
     const bool pinRequired = diagnostics.sim == "SIM PIN";
     Ui::button(display, CellularButton, pinRequired ? "Unlock SIM" : "Cellular");
-    drawLine(287, CardRecordings::mounted() ? "microSD: Mounted" : "microSD: Card unavailable");
-    drawLine(305, pinRequired ? "R Tests   C Network   S Unlock SIM" : "R Tests   C Network   L Cellular");
+    drawLine(287, CardRecordings::mounted() ? "microSD: Mounted" : "microSD: Unavailable");
+    drawLine(305, pinRequired ? "R Tests C Net S SIM" : "R Tests C Net L LTE");
+    Ui::button(display, DisplayTestButton, "V Display");
 }
 
 void drawCellular()
@@ -1632,10 +1638,44 @@ void drawPowerOff()
     drawCenteredText(303, 1, "A/D Select   Enter   Del Back");
 }
 
+void renderVideo(VideoPlayer& video)
+{
+    if (!video.frameDue()) return;
+    MeshRadio::flushInbox();
+    display.setRotation(video.landscape() ? 1 : 0);
+    if (video.fullRefresh()) display.setFullWindow();
+    else display.setPartialWindow(0, 0, display.width(), display.height());
+    display.firstPage();
+    do {
+        display.fillScreen(GxEPD_WHITE);
+        video.draw(display);
+    } while (display.nextPage());
+    display.powerOff();
+    display.setRotation(0);
+    video.presented();
+}
+
 void renderIfNeeded()
 {
     const bool locked = screen == Screen::Locked;
     const bool callOverlay = showingCallOverlay();
+    if (screen == Screen::Files && files.video().active()) {
+        // Restore the portrait UI on the first frame after fullscreen playback.
+        fullRedraw = redraw = true;
+        if (callOverlay) files.stopVideo("Video stopped for call.");
+        else if (const char* result = files.video().update()) files.stopVideo(result);
+        else {
+            renderVideo(files.video());
+            return;
+        }
+    }
+    if (screen == Screen::DisplayTest && displayTest.running()) {
+        if (callOverlay) displayTest.stop();
+        else displayTest.step(display);
+        if (displayTest.running()) return;
+        // Clear the last pattern and restore the whole UI, including its header.
+        fullRedraw = redraw = true;
+    }
     const bool clockApp = screen == Screen::Clock && !callOverlay;
     const bool drawReadout = readoutRedraw && !callOverlay;
     if ((!redraw && !headerRedraw && !drawReadout) || (!fullRedraw && millis() - lastDraw < 90)) {
@@ -1681,6 +1721,7 @@ void renderIfNeeded()
             case Screen::Wifi: wifi.draw(display); break;
             case Screen::Diagnostics: drawDiagnostics(); break;
             case Screen::NetworkDiagnostics: networkDiagnostics.draw(display); break;
+            case Screen::DisplayTest: displayTest.draw(display); break;
             case Screen::SimPin: simPinMenu.draw(display); break;
             case Screen::Cellular: drawCellular(); break;
             case Screen::Phone: phoneMenu.draw(display); break;
@@ -2084,6 +2125,7 @@ void showScreen(Screen next, InputSource source)
     if (screen == Screen::NetworkDiagnostics) {
         networkDiagnostics.close();
     }
+    if (screen == Screen::DisplayTest) displayTest.stop();
     if (screen == Screen::SimPin) simPinMenu.clear();
     if (screen == Screen::Cellular) cellularRefreshPending = false;
     if (screen == Screen::Phone) phoneRefreshPending = false;
@@ -2863,6 +2905,14 @@ void handleKey(Keypad::Key key, InputSource source)
         }
         return;
     }
+    if (screen == Screen::DisplayTest) {
+        if (ch == Keypad::Delete || ch == 27) {
+            showScreen(Screen::Diagnostics, source);
+        } else if (ch == Keypad::Enter) {
+            displayTest.start();
+        }
+        return;
+    }
     if (screen == Screen::NetworkDiagnostics) {
         if (networkDiagnostics.handleKey(key, source == InputSource::Keyboard, heldShiftKeys != 0)) {
             showScreen(Screen::Diagnostics, source);
@@ -3007,6 +3057,8 @@ void handleKey(Keypad::Key key, InputSource source)
             refreshDiagnostics();
         } else if (ch == 'c') {
             showScreen(Screen::NetworkDiagnostics, source);
+        } else if (ch == 'v') {
+            showScreen(Screen::DisplayTest, source);
         } else if (ch == 's' && diagnostics.sim == "SIM PIN") {
             showScreen(Screen::SimPin, source);
         } else if (ch == 'l') {
@@ -3099,6 +3151,14 @@ void handleTouch()
     }
     if (showingCallOverlay()) {
         handlePhoneAction(phoneMenu.handleTap(touch.x, touch.y), InputSource::Touch);
+        return;
+    }
+    if (screen == Screen::Files && files.video().active()) {
+        files.video().handleTap(touch.x, touch.y);
+        return;
+    }
+    if (screen == Screen::DisplayTest && displayTest.running()) {
+        showScreen(Screen::Diagnostics, InputSource::Touch);
         return;
     }
     if (screen != Screen::Locked && screen != Screen::Reminders && !editingText() &&
@@ -3225,9 +3285,15 @@ void handleTouch()
             refreshDiagnostics();
         } else if (NetworkTestsButton.contains(touch.x, touch.y)) {
             showScreen(Screen::NetworkDiagnostics, InputSource::Touch);
+        } else if (DisplayTestButton.contains(touch.x, touch.y)) {
+            showScreen(Screen::DisplayTest, InputSource::Touch);
         } else if (CellularButton.contains(touch.x, touch.y)) {
             showScreen(diagnostics.sim == "SIM PIN" ? Screen::SimPin : Screen::Cellular, InputSource::Touch);
         }
+        break;
+    case Screen::DisplayTest:
+        if (displayTest.backButton().contains(touch.x, touch.y)) showScreen(Screen::Diagnostics, InputSource::Touch);
+        else if (displayTest.runButton().contains(touch.x, touch.y)) displayTest.start();
         break;
     case Screen::NetworkDiagnostics:
         if (networkDiagnostics.handleTap(touch.x, touch.y)) {
@@ -3347,6 +3413,9 @@ void pollInputs()
             printCellularDetails();
         } else if (screen == Screen::SimPin || (screen == Screen::Diagnostics && ch == 's')) {
             handleKey({static_cast<char>(ch), 0, 0}, InputSource::Usb);
+        } else if (screen == Screen::DisplayTest || (screen == Screen::Diagnostics && ch == 'v')) {
+            if (ch == '?') displayTest.report();
+            else if (ch > 0) handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
         } else if (screen == Screen::NetworkDiagnostics || (screen == Screen::Diagnostics && ch == 'c')) {
             if (ch > 0) {
                 const char key = ch == 127 ? Keypad::Delete : static_cast<char>(networkDiagnostics.editing() ? raw : ch);
@@ -3501,6 +3570,7 @@ void setup()
     display.setTextWrap(false);
     display.epd2.setBusyCallback([](const void*) {
         audio.update();
+        files.video().pumpAudio();
         MeshRadio::poll();
         delay(1);
     });

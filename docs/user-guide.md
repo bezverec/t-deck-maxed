@@ -105,6 +105,20 @@ Open **Files** from Home or press **F**. Tap a folder or file to open it, or use
 
 Files plays 16-bit PCM WAV files with one or two channels and sample rates from 8 to 48 kHz, including Recorder clips. It streams audio from the card using the saved output and volume settings. Tap the playing file, press **Enter**, or use **Stop** to stop it. USB serial **F** opens Files from Home, and `?` reports card availability and the number of entries on the page.
 
+### E-paper video
+
+Convert a local clip on a computer with Python 3 and FFmpeg 8 (including `ffprobe`) available on PATH. From the project root, choose a new output name and run
+
+```sh
+python tools/convert_tmv.py input.mp4 clip.tmv
+```
+
+The converter fits the picture into 320 × 240, preserves its aspect ratio and adds white margins. Add `--portrait` for 240 × 320, `--silent` to omit audio or `--threshold` for clean black-and-white line art without dithering. It uses the first video and audio tracks. Short, high-contrast clips work best. Videos are limited to 12 hours. Allow temporary disk space for the output and uncompressed audio.
+
+Copy the `.tmv` file to microSD and open the **V** entry in Files. Landscape clips use the whole screen with the keyboard on the right. **Enter** or a tap pauses. While paused, tap the center to resume or the left and right thirds to seek five seconds. **Q/P** seek while playing or paused. **Del** or the left bezel button returns to the selected file. Incoming calls stop playback. Set the volume and speaker or headphones in Audio before opening the clip. USB `?` reports the frame and audio sample position.
+
+The e-paper updates once per second with a periodic full refresh that flashes. The player buffers four seconds in PSRAM and follows the audio clock when sound is enabled. TMV1 uses a 16-byte little-endian header (`<4sHHII` for magic `TMV1`, width, height, frame count and audio rate). Each second contains 9,600 bytes of row-major bitmap data, most significant bit first, with 1 for black. At 16,000 Hz this is followed by 32,000 bytes of signed 16-bit little-endian mono PCM. A rate of zero omits the audio. One minute takes about 2.50 MB with audio or 0.58 MB silent.
+
 Select an **EPUB** file in Files to read it offline. Use **Prev/Next** or **Q/P** to turn pages and continue across chapter boundaries. **Enter** also moves forward. **Back** or **Del** returns to the selected file. The reader opens reflowable EPUBs with XHTML chapters, displays text in the built-in font, and reads one chapter at a time. The prototype supports ZIP files up to 32 MiB and uncompressed chapters up to 256 KiB. Books with encryption metadata, including obfuscated fonts, and fixed-layout books can be rejected. USB serial `?` reports chapter and page while a book is open.
 
 ### Export to microSD
@@ -231,6 +245,14 @@ The three buttons below the display are **Back** on the left, **Home** in the mi
 ## Hardware diagnostics
 
 Open Diagnostics from Home or press **D** from the Wi-Fi list or IP screen. Press **Enter**, **Del**, or **H** to return home. Tap **Run tests**, press **R** in diagnostics, or send `r` over USB serial to run the tests again. Sending `r` also triggers a Wi-Fi scan when the network list is open.
+
+### Display test
+
+Select **V Display** in Diagnostics and press **Enter** or tap **Run test**. The screen will flash. Each pass shows a checkerboard and a moving dot, then clears the test area for two seconds. Look for faint marks left behind by the shapes. The first pass covers the 240 × 320 screen. The second updates a 160 × 120 region in the center. Tap during a pass or press **Del** to cancel. Incoming calls interrupt the test.
+
+The results show the full refresh time and the average and slowest of five partial refreshes. The frame rate covers a cycle of one full refresh and five partial refreshes, including application work between frames. The inspection pauses are excluded. This test generates its own graphics without reading a video file or playing audio. To repeat it over USB, send `d` from Home, then `v` and a line feed. Send `?` on the test screen to print the result again.
+
+### Radio and modem tests
 
 - **A7682E modem.** Checks `AT` and reads the SIM state with `AT+CPIN?`. It retries if the modem reports that the SIM is unreadable or busy during startup. A missing SIM appears as `SIM: Not inserted` and `LTE: SIM required`. A locked card reports `SIM PIN`. With a ready SIM, `AT+CEREG?` reports LTE registration.
 

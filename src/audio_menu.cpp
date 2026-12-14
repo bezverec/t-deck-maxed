@@ -331,6 +331,36 @@ void AudioMenu::updateStorage()
     }
 }
 
+bool AudioMenu::startVideoAudio()
+{
+    if (state_ != State::Idle || !AudioCodec::start(AudioCodec::Direction::Playback, !headphones_)) return false;
+    state_ = State::Video;
+    played_ = 0;
+    lastTransfer_ = millis();
+    return true;
+}
+
+void AudioMenu::stopVideoAudio()
+{
+    if (state_ == State::Video) finish("Video audio stopped.");
+}
+
+int AudioMenu::writeVideoAudio(const int16_t* samples, size_t count)
+{
+    if (state_ != State::Video) return -1;
+    AudioCodec::Frame frames[BlockSize];
+    count = std::min<size_t>(count, BlockSize);
+    for (size_t i = 0; i < count; ++i) {
+        const auto value = static_cast<int16_t>(samples[i] * volume_ / 100);
+        frames[i] = {value, value};
+    }
+    const int sent = AudioCodec::write(frames, count);
+    if (sent < 0 || (!sent && millis() - lastTransfer_ >= TransferTimeoutMs)) return -1;
+    if (sent) lastTransfer_ = millis();
+    played_ += sent;
+    return sent;
+}
+
 void AudioMenu::playWav(const char* path)
 {
     if (state_ != State::Idle) {

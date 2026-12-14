@@ -55,8 +55,17 @@ void FilesMenu::open()
 
 void FilesMenu::close()
 {
+    video_.close();
     epub_.close();
     audio_.stopWav();
+}
+
+void FilesMenu::stopVideo(const char* notice)
+{
+    video_.close();
+    notice_ = notice;
+    Serial.printf("Video | %s\n", notice);
+    redraw_ = true;
 }
 
 void FilesMenu::refresh(bool remount)
@@ -151,8 +160,9 @@ void FilesMenu::activate()
     showPlayback_ = false;
     const Entry& entry = entries_[selected_];
     const bool book = hasExtension(entry.name, ".epub");
-    if (!entry.folder && !book && !hasExtension(entry.name, ".wav")) {
-        notice_ = "Choose a WAV or EPUB file.";
+    const bool video = hasExtension(entry.name, ".tmv");
+    if (!entry.folder && !book && !video && !hasExtension(entry.name, ".wav")) {
+        notice_ = "Choose a WAV, EPUB or TMV file.";
         return;
     }
     char path[PathSize];
@@ -164,6 +174,9 @@ void FilesMenu::activate()
     if (entry.folder) {
         strlcpy(folder_, path, sizeof(folder_));
         loadPage(0);
+    } else if (video) {
+        notice_ = video_.open(path);
+        if (*notice_) Serial.printf("Video | %s\n", notice_);
     } else if (book) {
         const auto result = epub_.open(path);
         notice_ = Epub::message(result);
@@ -190,6 +203,11 @@ bool FilesMenu::back()
 
 FilesMenu::Action FilesMenu::handleKey(char key)
 {
+    if (video_.active()) {
+        if (key == Keypad::Delete || key == 27) stopVideo("Video stopped.");
+        else video_.handleKey(key);
+        return Action::Stay;
+    }
     if (epub_.active()) {
         if (key == Keypad::Delete) {
             epub_.close();
@@ -219,6 +237,10 @@ FilesMenu::Action FilesMenu::handleKey(char key)
 
 FilesMenu::Action FilesMenu::handleTap(int x, int y)
 {
+    if (video_.active()) {
+        video_.handleTap(x, y);
+        return Action::Stay;
+    }
     if (epub_.active()) {
         if (epub_.handleTap(x, y)) epub_.close();
         redraw_ = true;
@@ -259,7 +281,8 @@ void FilesMenu::draw(Adafruit_GFX& display) const
         }
         display.setCursor(row.x + 8, row.y + 9);
         display.print(entry.folder ? "> " : hasExtension(entry.name, ".wav") ? "* " :
-                      hasExtension(entry.name, ".epub") ? "E " : "  ");
+                      hasExtension(entry.name, ".epub") ? "E " :
+                      hasExtension(entry.name, ".tmv") ? "V " : "  ");
         printName(display, entry.name, 31);
     }
     display.setCursor(12, count_ ? 244 : 84);
@@ -277,12 +300,16 @@ void FilesMenu::draw(Adafruit_GFX& display) const
 
 void FilesMenu::printStatus() const
 {
+    if (video_.active()) {
+        video_.printStatus();
+        return;
+    }
     if (epub_.active()) {
         epub_.printStatus();
         return;
     }
     Serial.printf("Files | %s | Entries: %u\n",
-                  !CardRecordings::mounted() ? "Card unavailable" : *notice_ ? "Folder unavailable" :
+                  !CardRecordings::mounted() ? "Card unavailable" : !count_ && *notice_ ? "Folder unavailable" :
                   "Folder open", count_);
 }
 

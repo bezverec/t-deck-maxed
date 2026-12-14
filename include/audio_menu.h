@@ -25,6 +25,10 @@ public:
     void playWav(const char* path);
     void stopWav();
     bool playingWav() const { return state_ == State::Wav; }
+    bool startVideoAudio();
+    void stopVideoAudio();
+    int writeVideoAudio(const int16_t* samples, size_t count);
+    bool muted() const { return volume_ == 0; }
     bool usesSpeaker() const { return !headphones_; }
     bool playNotification(NotificationSound sound, bool priority);
     bool notificationPlaying() const { return state_ == State::Notification; }
@@ -32,7 +36,7 @@ public:
     const char* message() const { return message_; }
 
 private:
-    enum class State { Idle, Recording, Playing, Tone, Notification, RadioConnecting, RadioPlaying, Wav };
+    enum class State { Idle, Recording, Playing, Tone, Notification, RadioConnecting, RadioPlaying, Wav, Video };
     static constexpr unsigned BlockSize = 256;
     static constexpr size_t WavBufferFrames = AudioCodec::SampleRate * 4;
 
