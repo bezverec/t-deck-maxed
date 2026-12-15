@@ -122,7 +122,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.62.00";
+constexpr char FirmwareVersion[] = "v00.63.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -3804,6 +3804,10 @@ void pollInputs()
                           batteryValue(power.voltageMv).c_str(), batteryValue(power.fullChargeMah).c_str(),
                           batteryValue(power.designMah).c_str(), batteryValue(power.batteryPercent).c_str());
             Serial.printf("Battery estimate | Remaining: %s mAh\n", batteryValue(power.estimatedMah).c_str());
+            if (power.calibrationSamples >= 0) {
+                Serial.printf("Battery calibration | Samples: %d/5 | Phase: %s | Settled: %s\n",
+                              power.calibrationSamples, power.calibrationPhase, power.calibrationSettled ? "yes" : "no");
+            }
         } else if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Ntp ||
                    screen == Screen::WeatherPlace) {
             if (ch == 'h' || ch == 'g' || ch == 'd' || ch == 'u' || ch == 'm' || ch == 'c' || ch == 'w' || ch == 's' ||

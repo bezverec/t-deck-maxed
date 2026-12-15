@@ -14,7 +14,7 @@ double limit(double value, double lower, double upper)
 }
 }
 
-void BatteryEstimator::update(PowerStatus& sample, int64_t nowUs, bool confirmedFull)
+void BatteryEstimator::update(PowerStatus& sample, int64_t nowUs, bool settledFull)
 {
     sample.batteryPercent = -1;
     sample.estimatedMah = -1;
@@ -23,11 +23,15 @@ void BatteryEstimator::update(PowerStatus& sample, int64_t nowUs, bool confirmed
 
     const double raw = std::min(full, sample.remainingMah);
     const int64_t gapUs = nowUs - lastUs_;
-    if (confirmedFull || lastUs_ < 0 || referenceMah_ != full || gapUs < 0 || gapUs > MaxGapUs) {
+    if (!settledFull) reachedFull_ = false;
+    if (lastUs_ < 0 || gapUs < 0 || gapUs > MaxGapUs) {
         // Do not extrapolate the last current through a restart or long outage.
-        chargeMah_ = confirmedFull ? full : raw;
+        chargeMah_ = raw;
         voltageMv_ = sample.voltageMv;
-    } else if (gapUs > 0) {
+        reachedFull_ = false;
+    } else {
+        // A new scale must preserve the previous charge fraction.
+        if (referenceMah_ != full) chargeMah_ *= static_cast<double>(full) / referenceMah_;
         const double seconds = gapUs / 1e6;
         const double hours = seconds / 3600;
         voltageMv_ += (sample.voltageMv - voltageMv_) * seconds / (VoltageFilterSeconds + seconds);
@@ -52,6 +56,12 @@ void BatteryEstimator::update(PowerStatus& sample, int64_t nowUs, bool confirmed
         double next = predicted + limit((target - predicted) * seconds / (GaugeFilterSeconds + seconds), -trim, trim);
         if (discharging) next = std::min(next, chargeMah_);
         else if (current > 0 || sample.charge == ChargeState::Charging) next = std::max(next, chargeMah_);
+        if (settledFull && !reachedFull_) {
+            // Catch up once per stable completion, at most one percentage
+            // point per minute and two points per read after a long sleep.
+            next = chargeMah_ + full * std::min(seconds / 6000, 0.02);
+            reachedFull_ = next >= full;
+        }
         chargeMah_ = limit(next, 0, full);
     }
 

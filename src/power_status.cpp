@@ -3,6 +3,7 @@
 #include <Preferences.h>
 #include <esp_timer.h>
 
+#include "battery_calibration.h"
 #include "battery_estimator.h"
 #include "board_io.h"
 #include "board_pins.h"
@@ -18,11 +19,9 @@ constexpr uint8_t ChargerStatus = 0x0B;
 constexpr uint8_t InputPowerGood = 1U << 2;
 constexpr uint8_t OtgBusState = 7;
 constexpr int DefaultDesignMah = 3000;
-constexpr int MinimumReferenceMah = 500;
-constexpr int MinimumFullVoltageMv = 4000;
-constexpr int FullCurrentLimitMa = 30;
 constexpr char PowerNamespace[] = "tdeck-power";
 constexpr char FullReferenceKey[] = "full-mah";
+constexpr char CalibrationKey[] = "cycles-v1";
 
 ChargeState decodeChargeStatus(uint8_t status)
 {
@@ -38,44 +37,43 @@ ChargeState decodeChargeStatus(uint8_t status)
     }
 }
 
-bool validFullReference(int capacityMah)
-{
-    return capacityMah >= MinimumReferenceMah && capacityMah <= DefaultDesignMah;
-}
-
-int loadFullReference()
+BatteryCalibration::Record loadCalibration()
 {
     Preferences storage;
-    if (!storage.begin(PowerNamespace, true)) return 0;
+    if (!storage.begin(PowerNamespace, true)) return {};
+    BatteryCalibration::Record saved;
+    if (storage.getBytesLength(CalibrationKey) == sizeof(saved) &&
+        storage.getBytes(CalibrationKey, &saved, sizeof(saved)) == sizeof(saved) &&
+        BatteryCalibration::valid(saved)) return saved;
 
-    const int capacityMah = storage.getUShort(FullReferenceKey, 0);
-    return validFullReference(capacityMah) ? capacityMah : 0;
+    BatteryCalibration::Record legacy;
+    legacy.referenceMah = storage.getUShort(FullReferenceKey, 0);
+    return BatteryCalibration::valid(legacy) ? legacy : BatteryCalibration::Record{};
 }
 
 void applyBatteryCalibration(PowerStatus& power)
 {
-    static int fullReferenceMah = loadFullReference();
-    static bool sampledFull = false;
+    static BatteryCalibration calibration(loadCalibration());
     static BatteryEstimator estimator;
-
-    // A default BQ27220 profile can report about 55% after the charger has finished.
-    if (power.charge != ChargeState::Complete) sampledFull = false;
-    const bool confirmedFull = !sampledFull && power.charge == ChargeState::Complete && power.voltageMv >= MinimumFullVoltageMv &&
-        power.currentKnown && power.averageCurrentMa >= -FullCurrentLimitMa &&
-        power.averageCurrentMa <= FullCurrentLimitMa && validFullReference(power.remainingMah);
-    if (confirmedFull) {
-        sampledFull = true;
-        if (fullReferenceMah != power.remainingMah) {
-            fullReferenceMah = power.remainingMah;
-            Preferences storage;
-            if (storage.begin(PowerNamespace)) {
-                storage.putUShort(FullReferenceKey, static_cast<uint16_t>(fullReferenceMah));
-            }
-        }
+    static bool dirty = false;
+    static int64_t retryUs = 0;
+    const int64_t now = esp_timer_get_time();
+    const auto& record = calibration.record();
+    if (calibration.update(power, now)) dirty = true;
+    if (dirty && now >= retryUs) {
+        Preferences storage;
+        dirty = !storage.begin(PowerNamespace) ||
+                storage.putBytes(CalibrationKey, &record, sizeof(record)) != sizeof(record);
+        retryUs = dirty ? now + 60000000 : 0;
     }
 
-    power.fullReferenceMah = fullReferenceMah;
-    estimator.update(power, esp_timer_get_time(), confirmedFull);
+    power.fullReferenceMah = record.referenceMah;
+    power.calibrationSamples = record.count;
+    power.calibrationPhase = !record.referenceMah ? "Initial" :
+                             record.phase == BatteryCalibration::Discharge ? "Discharge" :
+                             record.phase == BatteryCalibration::Recharge ? "Recharge" : "Wait for full";
+    power.calibrationSettled = calibration.settled();
+    estimator.update(power, now, power.calibrationSettled);
 }
 
 int readCapacity(uint8_t reg)
@@ -125,7 +123,8 @@ PowerStatus readPowerStatus()
     // Both the raw gauge and the calibrated estimate can round up before charge termination.
     // Keep a confirmed full reading across unplugging, but never promote a lower reading.
     static bool fullConfirmed = false;
-    if (power.charge == ChargeState::Complete) fullConfirmed = true;
+    if (power.charge == ChargeState::Complete &&
+        (power.designMah != DefaultDesignMah || power.calibrationSettled)) fullConfirmed = true;
     else if (power.charge == ChargeState::Charging) fullConfirmed = false;
     if (!fullConfirmed && power.batteryPercent == 100) power.batteryPercent = 99;
     return power;

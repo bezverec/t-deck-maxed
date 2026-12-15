@@ -61,10 +61,16 @@ int main()
     s = sample(3712, 460, 46);
     meter.update(s, 1500000000);
     assert(s.estimatedMah == 46);
-    s = sample(4120, 0, 1309);
+    // Completing a charge and changing reference must not force 100%.
+    s = sample(4120, 0, 951);
     s.charge = ChargeState::Complete;
+    s.fullReferenceMah = 1283;
     meter.update(s, 1505000000, true);
-    assert(s.estimatedMah == 1309 && s.batteryPercent == 100);
+    assert(s.batteryPercent == 4);
+    meter.update(s, 1505000000, true);
+    assert(s.batteryPercent == 4);
+    meter.update(s, 1805000000, true);
+    assert(s.batteryPercent == 6);
     s.fullReferenceMah = 0;
     meter.update(s, 1510000000);
     assert(s.batteryPercent == -1);

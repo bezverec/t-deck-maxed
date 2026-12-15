@@ -13,6 +13,9 @@ struct PowerStatus {
     int fullChargeMah = -1;
     int designMah = -1;
     int fullReferenceMah = 0;
+    int calibrationSamples = -1;
+    const char* calibrationPhase = "--";
+    bool calibrationSettled = false;
     int averageCurrentMa = 0;
     bool currentKnown = false;
     ChargeState charge = ChargeState::Unknown;
