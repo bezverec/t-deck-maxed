@@ -9,6 +9,7 @@ struct PowerStatus {
     int batteryPercent = -1;
     int gaugePercent = -1;
     int remainingMah = -1;
+    int estimatedMah = -1;
     int fullChargeMah = -1;
     int designMah = -1;
     int fullReferenceMah = 0;

@@ -6,7 +6,9 @@ During charging the displayed level stops at 99% until the charger reports **Cha
 
 If the battery gauge uses the default 3,000 mAh profile, leave the T-Deck connected until charging completes. The firmware saves the measured full-charge reference and uses it to calculate the displayed percentage. A positive calibrated reading below 1% displays as 1%. At zero or when a percentage is unavailable, the bar shows the measured voltage if available. The battery icon stays empty. Voltage alone cannot tell you how much runtime is left.
 
-Open **Diagnostics** to compare the cell voltage, average current and charging state. **Gauge** is the chip's own percentage. **Left**, **Full** and **Design** are its remaining capacity, estimated full-charge capacity and configured nominal capacity in mAh. **MAXed ref** is the separate reference used by the firmware for the default profile. A missing reading appears as `--`. USB serial `b` reports these values together with the calculated **Level**. Compare readings on battery power and while charging, since load and charging current affect the voltage.
+With a learned reference, the firmware tracks charge by integrating the signed current over elapsed time, including light sleep. It gradually corrects the result using the gauge and filtered voltage under load. A sudden change in the gauge can take time to reach the display. On battery power, a filtered reading at or below 3.40 V switches the bar to volts because the remaining charge is uncertain. This display threshold does not control charging. A restart or a gap longer than ten minutes starts a fresh estimate from the gauge. The full reference survives a restart.
+
+Open **Diagnostics** to compare voltage, average current and charging state. **Raw** shows the chip's own percentage and remaining mAh. **Est** shows the firmware's estimate in mAh. **Full** and **Design** are the chip's estimated full capacity and configured nominal capacity. **MAXed ref** is the learned reference. A missing reading appears as `--`. USB serial `b` reports the readings, calculated **Level** and estimated remaining charge.
 
 Open **Settings → Notifications** for separate **Calls**, **SMS**, and **LoRa** profiles. Each profile saves its own vibration switch and one of **Silent**, **Beep**, **Chime**, or **Melody**. All three profiles start silent with vibration off. The **T Test** button plays the selected profile locally. Alerts use the volume and speaker or headphone setting under **Audio**. Call alerts repeat while ringing and stop when the call is answered, declined, or ended. SMS and LoRa alerts play once per reception and work on the **Normal** lock screen. Message sounds use the audio output when it is free.
 
@@ -301,7 +303,7 @@ To study discharge, filter the CSV to rows with `power` set to `Battery`. The ot
 |---|---|
 | `utc_s`, `uptime_s` | Unix time in seconds and elapsed seconds since boot. With no clock set, UTC is zero and the screen shows uptime. The five-minute timer is independent of wall-clock changes. |
 | `voltage_mV`, `current_mA` | Battery voltage and signed average current from the gauge. |
-| `remaining_mAh`, `percent` | Remaining charge and the percentage calculated for the status bar. |
+| `remaining_mAh`, `percent` | Raw remaining charge from the chip and the percentage calculated for the status bar. From v00.62.00 the calibrated percentage uses the filtered estimate. The mAh graph still plots raw readings. |
 | `gauge_percent`, `reference_mAh` | Raw gauge percentage and the calibration reference used for this reading. |
 | `sequence` | Increasing sample number, independent of the clock. |
 

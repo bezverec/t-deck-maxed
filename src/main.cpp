@@ -122,7 +122,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.61.00";
+constexpr char FirmwareVersion[] = "v00.62.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -858,7 +858,8 @@ void updateStatusBar(bool readPowerNow = false)
         if (screen == Screen::Diagnostics) {
             redraw |= changed || power.voltageMv != sample.voltageMv || power.gaugePercent != sample.gaugePercent ||
                       power.currentKnown != sample.currentKnown || power.averageCurrentMa != sample.averageCurrentMa ||
-                      power.remainingMah != sample.remainingMah || power.fullChargeMah != sample.fullChargeMah ||
+                      power.remainingMah != sample.remainingMah || power.estimatedMah != sample.estimatedMah ||
+                      power.fullChargeMah != sample.fullChargeMah ||
                       power.designMah != sample.designMah || power.fullReferenceMah != sample.fullReferenceMah;
         }
         power = sample;
@@ -1598,7 +1599,8 @@ void drawDiagnostics()
     display.setCursor(126, 115);
     if (power.currentKnown) display.printf("Avg: %+d mA", power.averageCurrentMa);
     else display.print("Avg: -- mA");
-    drawLine(127, "Gauge: " + batteryValue(power.gaugePercent) + "%   Left: " + batteryValue(power.remainingMah) + " mAh");
+    drawLine(127, "Raw: " + batteryValue(power.gaugePercent) + "% " + batteryValue(power.remainingMah) +
+                  "mAh Est: " + batteryValue(power.estimatedMah) + "mAh");
     drawLine(139, "Full: " + batteryValue(power.fullChargeMah) + "   Design: " + batteryValue(power.designMah) + " mAh");
     drawLine(151, "MAXed ref: " + batteryValue(power.fullReferenceMah > 0 ? power.fullReferenceMah : -1) +
                   " mAh   " + chargeLabel());
@@ -3801,6 +3803,7 @@ void pollInputs()
             Serial.printf(" | Voltage: %s mV | Full: %s mAh | Design: %s mAh | Level: %s%%\n",
                           batteryValue(power.voltageMv).c_str(), batteryValue(power.fullChargeMah).c_str(),
                           batteryValue(power.designMah).c_str(), batteryValue(power.batteryPercent).c_str());
+            Serial.printf("Battery estimate | Remaining: %s mAh\n", batteryValue(power.estimatedMah).c_str());
         } else if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Ntp ||
                    screen == Screen::WeatherPlace) {
             if (ch == 'h' || ch == 'g' || ch == 'd' || ch == 'u' || ch == 'm' || ch == 'c' || ch == 'w' || ch == 's' ||

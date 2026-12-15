@@ -1,8 +1,9 @@
 #include "power_status.h"
 
 #include <Preferences.h>
-#include <algorithm>
+#include <esp_timer.h>
 
+#include "battery_estimator.h"
 #include "board_io.h"
 #include "board_pins.h"
 
@@ -55,12 +56,14 @@ void applyBatteryCalibration(PowerStatus& power)
 {
     static int fullReferenceMah = loadFullReference();
     static bool sampledFull = false;
+    static BatteryEstimator estimator;
 
     // A default BQ27220 profile can report about 55% after the charger has finished.
     if (power.charge != ChargeState::Complete) sampledFull = false;
-    if (!sampledFull && power.charge == ChargeState::Complete && power.voltageMv >= MinimumFullVoltageMv &&
+    const bool confirmedFull = !sampledFull && power.charge == ChargeState::Complete && power.voltageMv >= MinimumFullVoltageMv &&
         power.currentKnown && power.averageCurrentMa >= -FullCurrentLimitMa &&
-        power.averageCurrentMa <= FullCurrentLimitMa && validFullReference(power.remainingMah)) {
+        power.averageCurrentMa <= FullCurrentLimitMa && validFullReference(power.remainingMah);
+    if (confirmedFull) {
         sampledFull = true;
         if (fullReferenceMah != power.remainingMah) {
             fullReferenceMah = power.remainingMah;
@@ -72,12 +75,7 @@ void applyBatteryCalibration(PowerStatus& power)
     }
 
     power.fullReferenceMah = fullReferenceMah;
-    power.batteryPercent = -1;
-    if (fullReferenceMah > 0 && power.remainingMah >= 0) {
-        const int percent = (100 * power.remainingMah + fullReferenceMah / 2) / fullReferenceMah;
-        // A small positive reserve must not round down to empty.
-        power.batteryPercent = power.remainingMah == 0 ? 0 : std::max(1, std::min(percent, 100));
-    }
+    estimator.update(power, esp_timer_get_time(), confirmedFull);
 }
 
 int readCapacity(uint8_t reg)
@@ -120,9 +118,11 @@ PowerStatus readPowerStatus()
     }
     if (power.designMah == DefaultDesignMah) {
         applyBatteryCalibration(power);
+    } else if (power.designMah < 0) {
+        power.batteryPercent = -1;
     }
 
-    // Both the raw gauge and the calibrated ratio can round up before charge termination.
+    // Both the raw gauge and the calibrated estimate can round up before charge termination.
     // Keep a confirmed full reading across unplugging, but never promote a lower reading.
     static bool fullConfirmed = false;
     if (power.charge == ChargeState::Complete) fullConfirmed = true;
