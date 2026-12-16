@@ -48,8 +48,11 @@ bool BatteryCalibration::update(const PowerStatus& sample, int64_t nowUs)
     const bool continuous = lastUs_ >= 0 && gap >= 0 && gap <= MaxGapUs;
     const bool measured = sample.currentKnown && sample.voltageMv >= 0;
     const auto state = measured ? sample.charge : ChargeState::Unknown;
-    bool changed = false;
-    if (continuous && state == previousState_ && record_.referenceMah && record_.phase != WaitForFull &&
+    // Older records used a single gauge reading as their seed. Rebase only
+    // until the first median, preserving every endpoint and the current phase.
+    bool changed = record_.count < 3 && record_.referenceMah != NominalMah;
+    if (changed) record_.referenceMah = NominalMah;
+    if (continuous && state == previousState_ && record_.phase != WaitForFull &&
         (state == ChargeState::Battery || state == ChargeState::Charging)) {
         // Count net charge only across known intervals on the same supply.
         // A brief top-up cannot stand in for a discharge and a recharge.
@@ -82,11 +85,7 @@ bool BatteryCalibration::update(const PowerStatus& sample, int64_t nowUs)
 
     settled_ = true;
     progressMah_ = 0;
-    if (!record_.referenceMah) {
-        // First installation has no scale. Keep this seed out of the window.
-        record_.referenceMah = sample.remainingMah;
-        changed = true;
-    } else if (record_.phase != Discharge) {
+    if (record_.phase != Discharge) {
         if (record_.phase == WaitForFull) learn(sample.remainingMah);
         record_.phase = Discharge;
         changed = true;

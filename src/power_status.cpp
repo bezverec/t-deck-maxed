@@ -2,6 +2,7 @@
 
 #include <Preferences.h>
 #include <esp_timer.h>
+#include <cstring>
 
 #include "battery_calibration.h"
 #include "battery_estimator.h"
@@ -20,7 +21,6 @@ constexpr uint8_t InputPowerGood = 1U << 2;
 constexpr uint8_t OtgBusState = 7;
 constexpr int DefaultDesignMah = 3000;
 constexpr char PowerNamespace[] = "tdeck-power";
-constexpr char FullReferenceKey[] = "full-mah";
 constexpr char CalibrationKey[] = "cycles-v1";
 
 ChargeState decodeChargeStatus(uint8_t status)
@@ -37,42 +37,53 @@ ChargeState decodeChargeStatus(uint8_t status)
     }
 }
 
-BatteryCalibration::Record loadCalibration()
+BatteryCalibration::Record loadCalibration(bool& savedToFlash)
 {
     Preferences storage;
     if (!storage.begin(PowerNamespace, true)) return {};
     BatteryCalibration::Record saved;
     if (storage.getBytesLength(CalibrationKey) == sizeof(saved) &&
         storage.getBytes(CalibrationKey, &saved, sizeof(saved)) == sizeof(saved) &&
-        BatteryCalibration::valid(saved)) return saved;
+        BatteryCalibration::valid(saved)) {
+        savedToFlash = true;
+        return saved;
+    }
 
-    BatteryCalibration::Record legacy;
-    legacy.referenceMah = storage.getUShort(FullReferenceKey, 0);
-    return BatteryCalibration::valid(legacy) ? legacy : BatteryCalibration::Record{};
+    // The older full-mah key has no cycle history. Start at nominal capacity.
+    return {};
 }
 
 void applyBatteryCalibration(PowerStatus& power)
 {
-    static BatteryCalibration calibration(loadCalibration());
+    static bool saved = false;
+    static BatteryCalibration calibration(loadCalibration(saved));
     static BatteryEstimator estimator;
     static bool dirty = false;
     static int64_t retryUs = 0;
     const int64_t now = esp_timer_get_time();
     const auto& record = calibration.record();
-    if (calibration.update(power, now)) dirty = true;
+    if (calibration.update(power, now)) {
+        dirty = true;
+        saved = false;
+    }
     if (dirty && now >= retryUs) {
         Preferences storage;
+        BatteryCalibration::Record check;
         dirty = !storage.begin(PowerNamespace) ||
-                storage.putBytes(CalibrationKey, &record, sizeof(record)) != sizeof(record);
+                storage.putBytes(CalibrationKey, &record, sizeof(record)) != sizeof(record) ||
+                storage.getBytes(CalibrationKey, &check, sizeof(check)) != sizeof(check) ||
+                std::memcmp(&check, &record, sizeof(record)) != 0;
+        saved = !dirty;
         retryUs = dirty ? now + 60000000 : 0;
     }
 
     power.fullReferenceMah = record.referenceMah;
+    power.lastFullMah = record.lastFullMah();
     power.calibrationSamples = record.count;
-    power.calibrationPhase = !record.referenceMah ? "Initial" :
-                             record.phase == BatteryCalibration::Discharge ? "Discharge" :
+    power.calibrationPhase = record.phase == BatteryCalibration::Discharge ? "Discharge" :
                              record.phase == BatteryCalibration::Recharge ? "Recharge" : "Wait for full";
     power.calibrationSettled = calibration.settled();
+    power.calibrationSaved = saved;
     estimator.update(power, now, power.calibrationSettled);
 }
 

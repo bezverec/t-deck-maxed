@@ -17,6 +17,7 @@
 
 #include "audio_codec.h"
 #include "audio_menu.h"
+#include "battery_calibration.h"
 #include "battery_guard.h"
 #include "battery_history.h"
 #include "bluetooth_menu.h"
@@ -124,7 +125,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.65.00";
+constexpr char FirmwareVersion[] = "v00.66.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -872,7 +873,8 @@ void updateStatusBar(bool readPowerNow = false)
                       power.currentKnown != sample.currentKnown || power.averageCurrentMa != sample.averageCurrentMa ||
                       power.remainingMah != sample.remainingMah || power.estimatedMah != sample.estimatedMah ||
                       power.fullChargeMah != sample.fullChargeMah ||
-                      power.designMah != sample.designMah || power.fullReferenceMah != sample.fullReferenceMah;
+                      power.designMah != sample.designMah || power.fullReferenceMah != sample.fullReferenceMah ||
+                      power.lastFullMah != sample.lastFullMah || power.calibrationSamples != sample.calibrationSamples;
         }
         power = sample;
     }
@@ -1615,29 +1617,37 @@ void drawDiagnostics()
     drawLine(74, "LTE: " + diagnostics.lte);
     drawLine(86, String("Radio: ") + diagnostics.radio);
     drawLine(100, String("LoRa: ") + MeshRadio::status());
-    display.setCursor(12, 115);
+    display.setCursor(12, 113);
     display.print("Battery: ");
     if (power.voltageMv >= 0) display.printf("%d.%03d V", power.voltageMv / 1000, power.voltageMv % 1000);
     else display.print("-- V");
-    display.setCursor(126, 115);
+    display.setCursor(126, 113);
     if (power.currentKnown) display.printf("Avg: %+d mA", power.averageCurrentMa);
     else display.print("Avg: -- mA");
-    drawLine(127, "Raw: " + batteryValue(power.gaugePercent) + "% " + batteryValue(power.remainingMah) +
+    drawLine(124, "Raw: " + batteryValue(power.gaugePercent) + "% " + batteryValue(power.remainingMah) +
                   "mAh Est: " + batteryValue(power.estimatedMah) + "mAh");
-    drawLine(139, "Full: " + batteryValue(power.fullChargeMah) + "   Design: " + batteryValue(power.designMah) + " mAh");
-    drawLine(151, "MAXed ref: " + batteryValue(power.fullReferenceMah > 0 ? power.fullReferenceMah : -1) +
-                  " mAh   " + chargeLabel());
-    display.drawFastHLine(12, 163, display.width() - 24, GxEPD_BLACK);
-    drawLine(169, String("GPS: ") + Gps::label(displayedGps.state));
+    drawLine(135, "Gauge full: " + batteryValue(power.fullChargeMah) + " Design: " + batteryValue(power.designMah) + " mAh");
+    display.setCursor(12, 146);
+    display.printf("Nominal capacity: %d mAh", BatteryCalibration::NominalMah);
+    display.setCursor(180, 146);
+    display.print(chargeLabel());
+    drawLine(157, "Calibrated capacity: " + batteryValue(power.fullReferenceMah > 0 ? power.fullReferenceMah : -1) + " mAh");
+    drawLine(168, "Last full charge: " + batteryValue(power.lastFullMah) + " mAh");
+    if (power.calibrationSamples >= 0) {
+        display.setCursor(192, 168);
+        display.printf("(%d/%d)", power.calibrationSamples, BatteryCalibration::Window);
+    }
+    display.drawFastHLine(12, 179, display.width() - 24, GxEPD_BLACK);
+    drawLine(184, String("GPS: ") + Gps::label(displayedGps.state));
     if (displayedGps.state == Gps::State::Acquiring || displayedGps.state == Gps::State::Fixed) {
-        drawLine(181, "Satellites used: " + String(displayedGps.satellites));
+        drawLine(195, "Satellites used: " + String(displayedGps.satellites));
     } else {
-        drawLine(181, "Satellites used: --");
+        drawLine(195, "Satellites used: --");
     }
     if (displayedGps.state == Gps::State::Fixed) {
-        display.setCursor(12, 194);
+        display.setCursor(12, 206);
         display.printf("Latitude:   %.5f", displayedGps.latitudeE5 / 100000.0);
-        display.setCursor(12, 212);
+        display.setCursor(12, 217);
         display.printf("Longitude:  %.5f", displayedGps.longitudeE5 / 100000.0);
     }
     drawLine(232, String("Time: ") + DeviceClock::sourceLabel(displayedClock.source));
@@ -3911,8 +3921,11 @@ void pollInputs()
             Serial.printf("Battery guard | %s | Low: %d mV | Urgent: %d mV\n",
                           batteryGuard.pending() ? "Confirming" : "Idle", BatteryGuard::LowMv, BatteryGuard::UrgentMv);
             if (power.calibrationSamples >= 0) {
-                Serial.printf("Battery calibration | Samples: %d/5 | Phase: %s | Settled: %s\n",
-                              power.calibrationSamples, power.calibrationPhase, power.calibrationSettled ? "yes" : "no");
+                Serial.printf("Battery capacity | Nominal: %d mAh | Calibrated: %d mAh | Last full charge: %s mAh\n",
+                              BatteryCalibration::NominalMah, power.fullReferenceMah, batteryValue(power.lastFullMah).c_str());
+                Serial.printf("Battery calibration | Samples: %d/%d | Phase: %s | Settled: %s | Saved: %s\n",
+                              power.calibrationSamples, BatteryCalibration::Window, power.calibrationPhase,
+                              power.calibrationSettled ? "yes" : "no", power.calibrationSaved ? "yes" : "no");
             }
         } else if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Ntp ||
                    screen == Screen::WeatherPlace) {
