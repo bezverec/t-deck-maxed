@@ -19,6 +19,7 @@
 #include "audio_menu.h"
 #include "battery_guard.h"
 #include "battery_history.h"
+#include "bluetooth_menu.h"
 #include "board_io.h"
 #include "board_pins.h"
 #include "calculator.h"
@@ -91,7 +92,7 @@ PhoneHistory phoneHistory;
 PhoneMenu phoneMenu(phoneHistory);
 SmsMenu smsMenu;
 ExportMenu exportMenu(phoneHistory, smsMenu);
-enum class Screen { Home, Wifi, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
+enum class Screen { Home, Wifi, Bluetooth, Diagnostics, Settings, Ntp, WeatherPlace, AudioSettings, Recorder, Radio,
                     Files, Video, Calculator, Mesh, MeshSettings, Contacts, About, TileOrder, Web,
                     ManualClock, NetworkDiagnostics, SimPin, Cellular, Phone, Sms, PowerOff, Clock, Locked, Notifications,
                     Messages, Weather, Notepad, Calendar, Reminders, Export, Gemini, DisplayTest, BatteryLog, Storage };
@@ -123,7 +124,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.64.00";
+constexpr char FirmwareVersion[] = "v00.65.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -918,6 +919,7 @@ const char* screenName(Screen page)
     switch (page) {
     case Screen::Home: return "Home";
     case Screen::Wifi: return "Wi-Fi";
+    case Screen::Bluetooth: return "Bluetooth";
     case Screen::Diagnostics: return "Diagnostics";
     case Screen::BatteryLog: return "Battery log";
     case Screen::Storage: return "Storage";
@@ -962,6 +964,7 @@ Screen appScreen(Home::App app)
 {
     switch (app) {
     case Home::App::Wifi: return Screen::Wifi;
+    case Home::App::Bluetooth: return Screen::Bluetooth;
     case Home::App::Settings: return Screen::Settings;
     case Home::App::Diagnostics: return Screen::Diagnostics;
     case Home::App::Phone: return Screen::Phone;
@@ -1218,6 +1221,15 @@ int endOfAppPage(int first)
 void drawAppIcon(Screen app, int x, int y)
 {
     switch (app) {
+    case Screen::Bluetooth:
+        for (int dx = 0; dx <= 1; ++dx) {
+            display.drawFastVLine(x + dx, y - 15, 31, GxEPD_BLACK);
+            for (int sign : {-1, 1}) {
+                display.drawLine(x + dx, y + sign * 15, x + dx + 9, y + sign * 7, GxEPD_BLACK);
+                display.drawLine(x + dx + 9, y + sign * 7, x + dx - 10, y - sign * 8, GxEPD_BLACK);
+            }
+        }
+        break;
     case Screen::Wifi:
         display.drawLine(x - 15, y - 4, x, y - 12, GxEPD_BLACK);
         display.drawLine(x, y - 12, x + 15, y - 4, GxEPD_BLACK);
@@ -1922,6 +1934,7 @@ void renderIfNeeded()
             case Screen::Home: drawHome(); break;
             case Screen::Messages: drawMessages(); break;
             case Screen::Wifi: wifi.draw(display); break;
+            case Screen::Bluetooth: BluetoothMenu::draw(display); break;
             case Screen::Diagnostics: drawDiagnostics(); break;
             case Screen::Storage:
                 StorageInfo::draw(display);
@@ -2315,6 +2328,7 @@ void checkBootBattery()
     if (lowBatteryShutdown) {
         Serial.printf("Power off | Low battery | %d mV\n", power.voltageMv);
         notifications.stop();
+        if (screen == Screen::Bluetooth) BluetoothMenu::close();
         if (isFileScreen(screen)) files.close();
         if (isReaderScreen(screen)) webReader.close();
         if (screen == Screen::NetworkDiagnostics) networkDiagnostics.close();
@@ -2376,6 +2390,7 @@ void showScreen(Screen next, InputSource source)
     if (isMeshScreen(screen) && !meshMenu.close()) {
         return;
     }
+    if (screen == Screen::Bluetooth) BluetoothMenu::close();
     if (screen == Screen::Wifi) {
         wifi.hidePassword();
     }
@@ -2393,10 +2408,13 @@ void showScreen(Screen next, InputSource source)
     if (screen == Screen::Cellular) cellularRefreshPending = false;
     if (screen == Screen::Phone) phoneRefreshPending = false;
     if (screen == Screen::Sms) smsRefreshPending = false;
-    if (next == Screen::Settings) {
+    if (next == Screen::Bluetooth) {
+        BluetoothMenu::open(settings.bluetoothEnabled());
+    } else if (next == Screen::Settings) {
         settings.open(screen == Screen::Ntp || screen == Screen::WeatherPlace ||
                       screen == Screen::AudioSettings || screen == Screen::MeshSettings ||
                       screen == Screen::TileOrder || screen == Screen::ManualClock || screen == Screen::Notifications);
+        if (screen == Screen::Bluetooth) settings.selectBluetooth();
     } else if (next == Screen::Notifications) {
         notifications.open();
     } else if (next == Screen::Notepad) {
@@ -3094,6 +3112,12 @@ void browseApps(int direction)
     }
 }
 
+void handleBluetoothAction(BluetoothMenu::Action action, InputSource source)
+{
+    if (action == BluetoothMenu::Action::Home) showScreen(Screen::Home, source);
+    if (action == BluetoothMenu::Action::Settings) showScreen(Screen::Settings, source);
+}
+
 void handleKey(Keypad::Key key, InputSource source)
 {
     const char ch = key.normal;
@@ -3122,6 +3146,10 @@ void handleKey(Keypad::Key key, InputSource source)
     }
     if (ch == 'h' && !editingText()) {
         showScreen(Screen::Home, source);
+        return;
+    }
+    if (screen == Screen::Bluetooth) {
+        handleBluetoothAction(BluetoothMenu::handleKey(ch), source);
         return;
     }
     if (screen == Screen::Notepad) {
@@ -3331,6 +3359,8 @@ void handleKey(Keypad::Key key, InputSource source)
             showScreen(Screen::Files, source);
         } else if (ch == 'i') {
             showScreen(Screen::Video, source);
+        } else if (ch == 'z') {
+            showScreen(Screen::Bluetooth, source);
         } else if (ch == 'e' || ch == 'x') {
             const bool https = ch == 'e' && source == InputSource::Keyboard && heldShiftKeys;
             showScreen(https ? Screen::Web : Screen::Gemini, source);
@@ -3530,6 +3560,9 @@ void handleTouch()
         break;
     }
     case Screen::Wifi: wifi.handleTap(touch.x, touch.y); break;
+    case Screen::Bluetooth:
+        handleBluetoothAction(BluetoothMenu::handleTap(touch.x, touch.y), InputSource::Touch);
+        break;
     case Screen::Settings:
         if (settings.handleTap(touch.x, touch.y)) {
             showScreen(settingsSubpage(), InputSource::Touch);
@@ -3708,6 +3741,11 @@ void pollInputs()
         } else if (screen == Screen::Home && ch == '?') {
             Serial.printf("Home | Tile %d/%d | %s\n", selectedApp + 1, AppCount,
                           screenName(appScreen(homeLayout.appAt(selectedApp))));
+        } else if (screen == Screen::Home && raw == 'Z') {
+            handleKey({'z', 0, 0}, InputSource::Usb);
+        } else if (screen == Screen::Bluetooth && ch != 'b') {
+            if (ch == '?') BluetoothMenu::printStatus();
+            else if (ch > 0) handleKey({ch == 127 ? Keypad::Delete : static_cast<char>(ch), 0, 0}, InputSource::Usb);
         } else if (screen == Screen::Home && raw == 'I') {
             showScreen(Screen::Video, InputSource::Usb);
         } else if (screen == Screen::Home && raw == 'E') {
@@ -3969,6 +4007,7 @@ void loop()
     }
     DeviceClock::update(!wifiSuspended && wifi.page() == WifiMenu::Page::Connected, Gps::utcNow());
     settings.update();
+    if (screen == Screen::Bluetooth && BluetoothMenu::update()) redraw = true;
     pollInputs();
     handleTouch();
     if (powerOffChoice == PowerOffChoice::Shutdown) powerOff();

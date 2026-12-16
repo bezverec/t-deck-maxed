@@ -36,6 +36,8 @@ public:
     bool gpsEnabled() const { return values_.gpsEnabled; }
     bool gpsOffWhenLocked() const { return values_.gpsOffWhenLocked; }
     bool wifiEnabled() const { return values_.wifiEnabled; }
+    bool bluetoothEnabled() const { return values_.bluetoothEnabled; }
+    void selectBluetooth() { row_ = BluetoothPower; redraw_ = true; }
     bool mobileDataEnabled() const { return values_.mobileDataEnabled; }
     void update();
     bool playNotificationVibration(bool call);
@@ -51,7 +53,7 @@ private:
     enum class LightOverride : uint8_t { None, Timed, Held };
     enum Row : uint8_t { DisplayLight, KeyboardLight, Vibrations, VibrationTest, TimeMode, NtpServers,
                          WeatherPlace, LockMode, AudioSettings, MeshSettings, TileOrder, GpsPower, GpsOnLock,
-                         ManualClock, WifiPower, WifiReconnect, MobileData, Notifications, RowCount };
+                         ManualClock, WifiPower, WifiReconnect, MobileData, Notifications, BluetoothPower, RowCount };
     struct Values {
         uint8_t display;
         uint8_t keyboard;
@@ -63,6 +65,7 @@ private:
         bool wifiEnabled;
         bool wifiAutoReconnect;
         bool mobileDataEnabled;
+        bool bluetoothEnabled;
     };
 
     void applyLights() const;

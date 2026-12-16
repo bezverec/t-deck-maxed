@@ -42,7 +42,7 @@ The default Home layout groups related apps in pages of three.
 | 4 | Gemini, Web, Weather |
 | 5 | Internet Radio, Recorder, Video |
 | 6 | Files, Calculator, About |
-| 7 | Power off |
+| 7 | Bluetooth, Power off |
 
 Use **W/S** to move the selection and **Enter** to open it. Tap **Prev/Next** or press **Q/P** to change all three tile slots at once. **Q/P** work as text input in editors. Tap the house in the top left or press **H** to return home. In the Wi-Fi password field, **H** types a character. Use **Shift + Del** to leave that field. **About** displays the firmware name, version and Max the Unicorn from the startup screen.
 
@@ -91,6 +91,14 @@ The device fetches current conditions and the forecast together from Open-Meteo 
 On startup, the device tries the most recently used network first. Tap **Scan** or press **R** to rescan or choose another network. Tap **Disconnect** or press **Del** to disconnect. Tap **Forget** or press **F** to remove the selected or connected network's profile.
 
 **Settings → Wi-Fi reconnect** controls background scans and retries. It is on by default and saves when leaving Settings. After losing the connection, the T-Deck scans for known networks after five seconds, then doubles the wait between attempts up to five minutes. The radio powers down between attempts. Tap **J Join last** or press **J** to join the most recently used network on demand. A manual disconnect stops the background retries until you connect again.
+
+## Bluetooth
+
+Bluetooth Low Energy (BLE) starts **Off**. Open the **Bluetooth** tile or press **Z** on Home. When off, tap **Enter Settings** or press **Enter** to jump to **Settings → Bluetooth**. Tap the row or use **D** for On and **A** for Off. Leave Settings to save the choice. Open Bluetooth again to scan.
+
+Tap **Enter Scan** or press **Enter** to run a six-second scan. The same control cancels it. The radio runs only during scans, even when the setting is On. This scanner does not pair or connect. Use **Q Prev** and **P Next** to browse the results, five per page. **G** opens the Bluetooth setting. **Del** returns Home.
+
+The list keeps up to 30 nearby BLE addresses, sorted by signal strength. It shows the advertised name if available, the address and RSSI in dBm. A value closer to zero means a stronger signal. Some devices rotate addresses or do not advertise a name. Leaving the tile clears the results. USB serial **Z** opens Bluetooth from Home and **?** reports status and counts without names or addresses.
 
 ## Device settings
 
