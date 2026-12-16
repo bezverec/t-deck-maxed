@@ -285,6 +285,16 @@ Open **Diagnostics → K Storage** to see capacity, used and free space, and usa
 - **Organizer** holds notes and calendar data. **Settings (NVS)** counts storage entries. A setting can occupy several entries.
 - **Firmware slot** shows the running application and its partition limit. The chip also reserves space for other partitions, so free firmware space cannot be used for notes or files.
 
+### Automatic low-battery shutdown
+
+On battery power, v00.64.00 enters the same deep sleep as **Power off** when the measured voltage stays at or below 3.40 V for 15 seconds. At or below 3.20 V the confirmation time is one second. These are firmware thresholds under load. The charger settings are unchanged. The check uses voltage even when the percentage is unavailable. External power, a positive charge current, an invalid voltage or a recovered voltage cancels the pending shutdown.
+
+The timer starts when the firmware first measures low voltage. Power saver can take up to the next scheduled wake to notice it. During confirmation the device stays awake and checks about once a second. USB serial `b` reports **Battery guard** as **Idle** or **Confirming**.
+
+At normal low-battery shutdown the device attempts one final microSD log entry and shows **Low battery** on the e-paper. At 3.20 V or below it skips the extra log entry and screen refresh. On startup, three low readings over one second put the device back to sleep before the display, card and radios start. The previous screen can remain visible. Unsaved work may be lost.
+
+**Connect USB to charge, then press the physical RESET button to restart.** Deep sleep leaves the battery and charging circuit connected. The firmware does not schedule an automatic restart.
+
 ### Battery history
 
 Open **Diagnostics → B Battery** to see six readings at a time, newest first. Tap **P Older** or **Q Newer** to change pages, or press the corresponding key. **R Latest** and **Enter** reload the latest readings. **Del** returns to Diagnostics.

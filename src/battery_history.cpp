@@ -220,12 +220,14 @@ void reportGraph()
 int64_t deadline() { return nextUs; }
 const Page& page() { return current; }
 
-void sample(int64_t nowUs, time_t utc, const PowerStatus& power)
+void sample(int64_t nowUs, time_t utc, const PowerStatus& power, bool finalReading)
 {
-    if (nowUs < nextUs) return;
-    if (!nextUs) nextUs = nowUs;
-    // Keep the cadence through light sleep and clock changes. Never invent missed samples.
-    nextUs += ((nowUs - nextUs) / IntervalUs + 1) * IntervalUs;
+    if (!finalReading) {
+        if (nowUs < nextUs) return;
+        if (!nextUs) nextUs = nowUs;
+        // Keep the cadence through light sleep and clock changes. Never invent missed samples.
+        nextUs += ((nowUs - nextUs) / IntervalUs + 1) * IntervalUs;
+    }
     writeError = save(nowUs, utc, power);
     if (writeError) Serial.printf("Battery log | %s\n", writeError);
 }

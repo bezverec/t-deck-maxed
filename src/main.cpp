@@ -17,6 +17,7 @@
 
 #include "audio_codec.h"
 #include "audio_menu.h"
+#include "battery_guard.h"
 #include "battery_history.h"
 #include "board_io.h"
 #include "board_pins.h"
@@ -122,7 +123,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.63.00";
+constexpr char FirmwareVersion[] = "v00.64.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -165,6 +166,8 @@ constexpr uint8_t BezelEnter = 1U << 2;
 constexpr uint32_t PowerReadIntervalMs = 5000;
 constexpr uint32_t GpsRefreshIntervalMs = 5000;
 PowerStatus power;
+BatteryGuard batteryGuard;
+bool lowBatteryShutdown = false;
 uint32_t lastPowerRead = 0;
 const char* displayedWifiLabel = "";
 
@@ -829,6 +832,13 @@ int headerDecivolts(const PowerStatus& sample)
     return sample.batteryPercent <= 0 && sample.voltageMv >= 0 ? (sample.voltageMv + 50) / 100 : -1;
 }
 
+PowerStatus monitoredPower()
+{
+    const auto sample = readPowerStatus();
+    batteryGuard.observe(sample, esp_timer_get_time());
+    return sample;
+}
+
 void updateStatusBar(bool readPowerNow = false)
 {
     const std::array<unsigned, 4> notifications{
@@ -850,9 +860,10 @@ void updateStatusBar(bool readPowerNow = false)
         displayedWifiLabel = label;
         headerRedraw = true;
     }
-    if (readPowerNow || millis() - lastPowerRead >= PowerReadIntervalMs) {
+    const uint32_t interval = batteryGuard.pending() ? 1000 : PowerReadIntervalMs;
+    if (readPowerNow || millis() - lastPowerRead >= interval) {
         lastPowerRead = millis();
-        const PowerStatus sample = readPowerStatus();
+        const PowerStatus sample = monitoredPower();
         const bool changed = power.batteryPercent != sample.batteryPercent || power.charge != sample.charge;
         headerRedraw |= changed || headerDecivolts(power) != headerDecivolts(sample);
         if (screen == Screen::Diagnostics) {
@@ -1801,8 +1812,13 @@ void drawPowerOff()
 {
     if (powerOffChoice == PowerOffChoice::Shutdown) {
         drawAppIcon(Screen::PowerOff, display.width() / 2, 107);
-        drawCenteredText(142, 2, "Powered off");
-        drawCenteredText(169, 1, "Press RESET to start again.");
+        drawCenteredText(142, 2, lowBatteryShutdown ? "Low battery" : "Powered off");
+        if (lowBatteryShutdown) {
+            drawCenteredText(169, 1, "Powered off. Connect USB to charge.");
+            drawCenteredText(186, 1, "Press RESET after charging.");
+        } else {
+            drawCenteredText(169, 1, "Press RESET to start again.");
+        }
         return;
     }
 
@@ -1838,7 +1854,7 @@ void renderVideo(VideoPlayer& video)
 void renderIfNeeded()
 {
     const bool locked = screen == Screen::Locked;
-    const bool callOverlay = showingCallOverlay();
+    const bool callOverlay = !lowBatteryShutdown && showingCallOverlay();
     if (isFileScreen(screen) && files.video().active()) {
         // Restore the portrait UI on the first frame after fullscreen playback.
         fullRedraw = redraw = true;
@@ -2189,7 +2205,7 @@ void printLockSleepStatus()
 
 void sleepWhileLocked()
 {
-    if (screen != Screen::Locked || !lockSleep.powerSaving || !keypadWakeReady || sleepFailed ||
+    if (batteryGuard.pending() || screen != Screen::Locked || !lockSleep.powerSaving || !keypadWakeReady || sleepFailed ||
         redraw || headerRedraw || readoutRedraw || Weather::downloading()) {
         return;
     }
@@ -2237,7 +2253,7 @@ void sleepWhileLocked()
             lockSleep.timerWakes += pendingWakeCause == ESP_SLEEP_WAKEUP_TIMER;
             lockSleep.keypadWakes += pendingWakeCause == ESP_SLEEP_WAKEUP_EXT0;
             if (sleptUs >= 15000000) {
-                const auto sample = readPowerStatus();
+                const auto sample = monitoredPower();
                 if (sample.charge == ChargeState::Battery && sample.currentKnown && sample.averageCurrentMa < 0) {
                     lockSleep.sampledOnBattery = true;
                     lockSleep.batteryCurrentMa = sample.averageCurrentMa;
@@ -2260,28 +2276,8 @@ void sleepWhileLocked()
     }
 }
 
-[[noreturn]] void powerOff()
+[[noreturn]] void enterOffSleep()
 {
-    // Settings have been saved and apps closed on return to Home.
-    audio.close();
-    audio.updateStorage();
-    AudioCodec::stop();
-    CardRecordings::unmount();
-    MeshRadio::setSuspended(true);
-    MeshRadio::flushInbox(true);
-    if (settings.gpsEnabled()) Gps::suspend();
-    if (modemRailEnabled) {
-        shutdownModem();
-        // Cut power even if an unresponsive modem could not acknowledge shutdown.
-        if (modemRailEnabled) cutModemSupply();
-    }
-    wifi.suspendForSleep();
-    settings.powerDown();
-
-    fullRedraw = redraw = true;
-    renderIfNeeded();
-    display.hibernate();
-
     // Remove the timer and keypad wake sources used by the lock screen.
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     esp_sleep_pd_config(ESP_PD_DOMAIN_CPU, ESP_PD_OPTION_AUTO);
@@ -2290,6 +2286,76 @@ void sleepWhileLocked()
     Serial.flush();
     detachUsbSerial();
     esp_deep_sleep_start();
+}
+
+void checkBootBattery()
+{
+    // Confirm before starting the screen, SD, modem or radios. On a low
+    // battery even the startup load can cause another reset.
+    for (int i = 0; i < 3; ++i) {
+        if (i) delay(500);
+        const auto sample = monitoredPower();
+        if (!BatteryGuard::low(sample)) return;
+    }
+    Serial.println("Power off | Low battery at boot");
+    for (auto pin : {Board::DisplayLight, Board::KeyboardLight}) {
+        pinMode(pin, OUTPUT);
+        digitalWrite(pin, LOW);
+    }
+    for (auto rail : {Board::AudioAmplifier, Board::MotorEnable, Board::RadioPower,
+                      Board::GpsPower, Board::ModemPower}) {
+        BoardIO::setExpanderOutput(rail, false);
+    }
+    enterOffSleep();
+}
+
+[[noreturn]] void powerOff()
+{
+    const bool urgent = lowBatteryShutdown && power.voltageMv <= BatteryGuard::UrgentMv;
+    if (lowBatteryShutdown) {
+        Serial.printf("Power off | Low battery | %d mV\n", power.voltageMv);
+        notifications.stop();
+        if (isFileScreen(screen)) files.close();
+        if (isReaderScreen(screen)) webReader.close();
+        if (screen == Screen::NetworkDiagnostics) networkDiagnostics.close();
+        if (screen == Screen::DisplayTest) displayTest.stop();
+        screen = Screen::PowerOff;
+        powerOffChoice = PowerOffChoice::Shutdown;
+    }
+    settings.powerDown();
+    audio.close();
+    audio.updateStorage();
+    AudioCodec::stop();
+    if (lowBatteryShutdown && !urgent) {
+        BatteryHistory::sample(esp_timer_get_time(), DeviceClock::utcNow(), power, true);
+    }
+    CardRecordings::unmount();
+    MeshRadio::setSuspended(true);
+    MeshRadio::flushInbox(true);
+    if (settings.gpsEnabled()) Gps::suspend();
+    if (modemRailEnabled) {
+        if (!urgent) shutdownModem();
+        // Cut power even if an unresponsive modem could not acknowledge shutdown.
+        if (modemRailEnabled) cutModemSupply();
+    }
+    wifi.suspendForSleep();
+    if (!urgent) {
+        fullRedraw = redraw = true;
+        renderIfNeeded();
+    }
+    display.hibernate();
+    enterOffSleep();
+}
+
+void checkRunningBattery()
+{
+    if (!batteryGuard.due()) return;
+    // A final live check lets a charger connection or voltage recovery
+    // cancel shutdown before stopping any application.
+    updateStatusBar(true);
+    if (!batteryGuard.due()) return;
+    lowBatteryShutdown = true;
+    powerOff();
 }
 
 void showScreen(Screen next, InputSource source)
@@ -3804,6 +3870,8 @@ void pollInputs()
                           batteryValue(power.voltageMv).c_str(), batteryValue(power.fullChargeMah).c_str(),
                           batteryValue(power.designMah).c_str(), batteryValue(power.batteryPercent).c_str());
             Serial.printf("Battery estimate | Remaining: %s mAh\n", batteryValue(power.estimatedMah).c_str());
+            Serial.printf("Battery guard | %s | Low: %d mV | Urgent: %d mV\n",
+                          batteryGuard.pending() ? "Confirming" : "Idle", BatteryGuard::LowMv, BatteryGuard::UrgentMv);
             if (power.calibrationSamples >= 0) {
                 Serial.printf("Battery calibration | Samples: %d/5 | Phase: %s | Settled: %s\n",
                               power.calibrationSamples, power.calibrationPhase, power.calibrationSettled ? "yes" : "no");
@@ -3828,8 +3896,9 @@ void setup()
 {
     Serial.begin(115200);
     Serial.setTxTimeoutMs(0);
-    MeshRadio::beginIdentity();
     Wire.begin(Board::I2cSda, Board::I2cScl);
+    checkBootBattery();
+    MeshRadio::beginIdentity();
     BoardIO::setExpanderOutput(Board::KeypadReset, true);
     delay(10);
     keypadReady = keypad.begin(Board::KeypadAddress, &Wire) &&
@@ -4002,6 +4071,7 @@ void loop()
     const int64_t nowUs = esp_timer_get_time();
     const bool logDue = nowUs >= BatteryHistory::deadline();
     updateStatusBar(logDue);
+    checkRunningBattery();
     if (logDue) {
         // SD shares SPI with e-paper and LoRa. Only access it here, outside BUSY callbacks.
         BatteryHistory::sample(nowUs, DeviceClock::utcNow(), power);

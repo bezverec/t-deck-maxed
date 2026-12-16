@@ -50,7 +50,7 @@ void reportGraph();
 
 enum class Direction { Latest, Older, Newer };
 int64_t deadline();
-void sample(int64_t nowUs, time_t utc, const PowerStatus& power);
+void sample(int64_t nowUs, time_t utc, const PowerStatus& power, bool finalReading = false);
 void load(Direction direction = Direction::Latest);
 const Page& page();
 const char* status();
