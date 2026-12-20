@@ -10,6 +10,10 @@ struct PowerStatus {
     int gaugePercent = -1;
     int remainingMah = -1;
     int estimatedMah = -1;
+    bool fromFull = false;
+    int dischargeMah = -1;
+    int dischargeSamples = 0;
+    int lastDischargeMah = -1;
     int fullChargeMah = -1;
     int designMah = -1;
     int fullReferenceMah = 0;
@@ -25,3 +29,4 @@ struct PowerStatus {
 };
 
 PowerStatus readPowerStatus();
+void saveBatteryDischarge(const PowerStatus& sample);

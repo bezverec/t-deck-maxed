@@ -125,7 +125,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.66.00";
+constexpr char FirmwareVersion[] = "v00.67.00";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -869,7 +869,7 @@ void updateStatusBar(bool readPowerNow = false)
         const bool changed = power.batteryPercent != sample.batteryPercent || power.charge != sample.charge;
         headerRedraw |= changed || headerDecivolts(power) != headerDecivolts(sample);
         if (screen == Screen::Diagnostics) {
-            redraw |= changed || power.voltageMv != sample.voltageMv || power.gaugePercent != sample.gaugePercent ||
+            redraw |= changed || power.fromFull != sample.fromFull || power.voltageMv != sample.voltageMv || power.gaugePercent != sample.gaugePercent ||
                       power.currentKnown != sample.currentKnown || power.averageCurrentMa != sample.averageCurrentMa ||
                       power.remainingMah != sample.remainingMah || power.estimatedMah != sample.estimatedMah ||
                       power.fullChargeMah != sample.fullChargeMah ||
@@ -1628,14 +1628,15 @@ void drawDiagnostics()
                   "mAh Est: " + batteryValue(power.estimatedMah) + "mAh");
     drawLine(135, "Gauge full: " + batteryValue(power.fullChargeMah) + " Design: " + batteryValue(power.designMah) + " mAh");
     display.setCursor(12, 146);
-    display.printf("Nominal capacity: %d mAh", BatteryCalibration::NominalMah);
+    display.printf("Default: %d mAh", BatteryCalibration::DefaultMah);
     display.setCursor(180, 146);
     display.print(chargeLabel());
-    drawLine(157, "Calibrated capacity: " + batteryValue(power.fullReferenceMah > 0 ? power.fullReferenceMah : -1) + " mAh");
-    drawLine(168, "Last full charge: " + batteryValue(power.lastFullMah) + " mAh");
+    drawLine(157, "Ref: " + batteryValue(power.fullReferenceMah > 0 ? power.fullReferenceMah : -1) +
+                  " mAh  " + (power.fromFull ? "From full" : "Provisional"));
+    drawLine(168, "Last discharge: " + batteryValue(power.lastDischargeMah) + " mAh");
     if (power.calibrationSamples >= 0) {
         display.setCursor(192, 168);
-        display.printf("(%d/%d)", power.calibrationSamples, BatteryCalibration::Window);
+        display.printf("(%d/%d)", power.dischargeSamples, BatteryCalibration::Window);
     }
     display.drawFastHLine(12, 179, display.width() - 24, GxEPD_BLACK);
     drawLine(184, String("GPS: ") + Gps::label(displayedGps.state));
@@ -2352,6 +2353,7 @@ void checkBootBattery()
     AudioCodec::stop();
     if (lowBatteryShutdown && !urgent) {
         BatteryHistory::sample(esp_timer_get_time(), DeviceClock::utcNow(), power, true);
+        saveBatteryDischarge(power);
     }
     CardRecordings::unmount();
     MeshRadio::setSuspended(true);
@@ -3921,8 +3923,11 @@ void pollInputs()
             Serial.printf("Battery guard | %s | Low: %d mV | Urgent: %d mV\n",
                           batteryGuard.pending() ? "Confirming" : "Idle", BatteryGuard::LowMv, BatteryGuard::UrgentMv);
             if (power.calibrationSamples >= 0) {
-                Serial.printf("Battery capacity | Nominal: %d mAh | Calibrated: %d mAh | Last full charge: %s mAh\n",
-                              BatteryCalibration::NominalMah, power.fullReferenceMah, batteryValue(power.lastFullMah).c_str());
+                Serial.printf("Battery capacity | Default: %d mAh | Calibrated: %d mAh | Last full charge: %s mAh\n",
+                              BatteryCalibration::DefaultMah, power.fullReferenceMah, batteryValue(power.lastFullMah).c_str());
+                Serial.printf("Battery integration | %s | Discharged: %s mAh | Last discharge: %s mAh | Cycles: %d/%d\n",
+                              power.fromFull ? "From full" : "Provisional", batteryValue(power.dischargeMah).c_str(),
+                              batteryValue(power.lastDischargeMah).c_str(), power.dischargeSamples, BatteryCalibration::Window);
                 Serial.printf("Battery calibration | Samples: %d/%d | Phase: %s | Settled: %s | Saved: %s\n",
                               power.calibrationSamples, BatteryCalibration::Window, power.calibrationPhase,
                               power.calibrationSettled ? "yes" : "no", power.calibrationSaved ? "yes" : "no");

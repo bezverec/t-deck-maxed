@@ -2,13 +2,16 @@
 #include "battery_estimator.h"
 
 #include <cassert>
+#include <initializer_list>
 
 namespace {
+constexpr int64_t Second = 1000000;
+
 PowerStatus sample(int mv, int ma, int mah)
 {
     PowerStatus s;
     s.charge = ma > 0 ? ChargeState::Charging : ChargeState::Battery;
-    s.fullReferenceMah = 1309;
+    s.fullReferenceMah = 1310;
     s.remainingMah = mah;
     s.currentKnown = true;
     s.averageCurrentMa = ma;
@@ -16,16 +19,23 @@ PowerStatus sample(int mv, int ma, int mah)
     return s;
 }
 
-int discharge(int interval, int mv, int ma, int seconds)
+void full(BatteryEstimator& meter)
+{
+    auto s = sample(4133, 0, 913);
+    s.charge = ChargeState::Complete;
+    meter.update(s, 0, true);
+    assert(s.batteryPercent == 100 && s.estimatedMah == 1310 && s.fromFull);
+}
+
+PowerStatus discharge(int interval, int ma, int seconds)
 {
     BatteryEstimator meter;
-    auto s = sample(3633, ma, 612);
-    meter.update(s, 0);
-    for (int t = interval; t <= seconds; t += interval) {
-        s = sample(mv, ma, 201);
-        meter.update(s, t * 1000000LL);
+    full(meter);
+    auto s = sample(3800, ma, 0);
+    for (int t = 0; t <= seconds; t += interval) {
+        meter.update(s, t * Second);
     }
-    return s.estimatedMah;
+    return s;
 }
 }
 
@@ -34,44 +44,58 @@ int main()
     BatteryEstimator meter;
     auto s = sample(3633, -119, 612);
     meter.update(s, 0);
-    assert(s.batteryPercent == 47);
+    assert(s.batteryPercent == 47 && !s.fromFull);
     s = sample(3627, -121, 201);
-    meter.update(s, 300000000);
-    assert(s.remainingMah == 201 && s.estimatedMah == 598 && s.batteryPercent == 46);
-    meter.update(s, 300000000);
-    assert(s.estimatedMah == 598);
+    meter.update(s, 300 * Second);
+    assert(s.remainingMah == 201 && s.estimatedMah == 602 && s.batteryPercent == 46);
+    meter.update(s, 300 * Second);
+    assert(s.estimatedMah == 602 && s.dischargeMah == -1);
 
-    // Same total time and current at different refresh rates.
-    assert(discharge(300, 3627, -120, 300) == discharge(5, 3627, -120, 300));
-    assert(discharge(5, 3627, -240, 300) == 588);
-    assert(discharge(5, 3300, -120, 5) == 612);
-    assert(discharge(5, 3300, -120, 300) == -1);
-    assert(discharge(5, 3450, -120, 300) < discharge(5, 3627, -120, 300));
+    // Time and signed current, independent of display refreshes and a zero gauge.
+    for (int dt : {5, 60, 300}) {
+        auto result = discharge(dt, -78, 41400);
+        assert(result.estimatedMah == 413 && result.batteryPercent == 32);
+        assert(result.dischargeMah == 897 && result.fromFull);
+    }
+    auto empty = discharge(300, -100, 50400);
+    assert(empty.estimatedMah == 0 && empty.dischargeMah == 1400);
 
-    s = sample(3700, 460, 7);
-    meter.update(s, 600000000);
-    assert(s.estimatedMah > 598);
-    const int chargingMah = s.estimatedMah;
-    s.currentKnown = false;
-    meter.update(s, 605000000);
-    assert(s.estimatedMah == chargingMah);
+    meter = BatteryEstimator{};
+    full(meter);
+    s = sample(4100, -120, 0);
+    meter.update(s, 0);
     s.remainingMah = -1;
-    meter.update(s, 610000000);
-    assert(s.batteryPercent == -1 && s.estimatedMah == -1);
+    meter.update(s, 300 * Second);
+    assert(s.estimatedMah == 1300 && s.fromFull);
+    s.currentKnown = false;
+    meter.update(s, 305 * Second);
+    assert(s.estimatedMah == 1300 && s.dischargeMah == -1);
     s = sample(3712, 460, 46);
-    meter.update(s, 1500000000);
-    assert(s.estimatedMah == 46);
-    // Completing a charge and changing reference must not force 100%.
-    s = sample(4120, 0, 951);
+    meter.update(s, 1500 * Second);
+    assert(s.estimatedMah == 46 && !s.fromFull);
+
+    // Stable completion anchors immediately. A partial top-up never learns a cycle.
+    s = sample(4130, 0, 913);
     s.charge = ChargeState::Complete;
-    s.fullReferenceMah = 1283;
-    meter.update(s, 1505000000, true);
-    assert(s.batteryPercent == 4);
-    meter.update(s, 1505000000, true);
-    assert(s.batteryPercent == 4);
-    meter.update(s, 1805000000, true);
-    assert(s.batteryPercent == 6);
+    meter.update(s, 1510 * Second, true);
+    assert(s.estimatedMah == 1310 && s.batteryPercent == 100);
+    meter.update(s, 1810 * Second, true);
+    assert(s.estimatedMah == 1310);
+    s = sample(3800, -120, 0);
+    meter.update(s, 1810 * Second);
+    meter.update(s, 2110 * Second);
+    assert(s.dischargeMah == 10);
+    s = sample(3900, 240, 0);
+    meter.update(s, 2110 * Second);
+    meter.update(s, 2410 * Second);
+    assert(s.batteryPercent == 99 && s.estimatedMah == 1310);
+    s = sample(3850, -100, 0);
+    meter.update(s, 2410 * Second);
+    assert(s.dischargeMah == -1 && s.fromFull);
+    s.voltageMv = 3200;
+    meter.update(s, 2710 * Second);
+    assert(s.batteryPercent == -1);
     s.fullReferenceMah = 0;
-    meter.update(s, 1510000000);
+    meter.update(s, 2720 * Second);
     assert(s.batteryPercent == -1);
 }

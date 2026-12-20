@@ -3,6 +3,7 @@
 #include <Preferences.h>
 #include <esp_timer.h>
 #include <cstring>
+#include <cstddef>
 
 #include "battery_calibration.h"
 #include "battery_estimator.h"
@@ -21,7 +22,7 @@ constexpr uint8_t InputPowerGood = 1U << 2;
 constexpr uint8_t OtgBusState = 7;
 constexpr int DefaultDesignMah = 3000;
 constexpr char PowerNamespace[] = "tdeck-power";
-constexpr char CalibrationKey[] = "cycles-v1";
+constexpr char CalibrationKey[] = "cycles-v2";
 
 ChargeState decodeChargeStatus(uint8_t status)
 {
@@ -49,42 +50,63 @@ BatteryCalibration::Record loadCalibration(bool& savedToFlash)
         return saved;
     }
 
-    // The older full-mah key has no cycle history. Start at nominal capacity.
+    // Migrate only the verified original prefix, retaining the USB history and phase.
+    constexpr auto legacySize = offsetof(BatteryCalibration::Record, dischargeCount);
+    static_assert(legacySize == 14, "cycles-v1 layout");
+    BatteryCalibration::Record legacy;
+    if (storage.getBytesLength("cycles-v1") == legacySize &&
+        storage.getBytes("cycles-v1", &legacy, legacySize) == legacySize &&
+        BatteryCalibration::valid(legacy)) {
+        legacy.referenceMah = BatteryCalibration::DefaultMah;
+        return legacy;
+    }
     return {};
+}
+
+struct Meter {
+    bool saved = false;
+    BatteryCalibration calibration{loadCalibration(saved)};
+    BatteryEstimator estimator;
+    int64_t retryUs = 0;
+
+    void persist(int64_t now)
+    {
+        const auto& record = calibration.record();
+        Preferences storage;
+        BatteryCalibration::Record check;
+        saved = storage.begin(PowerNamespace) &&
+                storage.putBytes(CalibrationKey, &record, sizeof(record)) == sizeof(record) &&
+                storage.getBytes(CalibrationKey, &check, sizeof(check)) == sizeof(check) &&
+                std::memcmp(&check, &record, sizeof(record)) == 0;
+        retryUs = saved ? 0 : now + 60000000;
+    }
+};
+
+Meter& meter()
+{
+    static Meter instance;
+    return instance;
 }
 
 void applyBatteryCalibration(PowerStatus& power)
 {
-    static bool saved = false;
-    static BatteryCalibration calibration(loadCalibration(saved));
-    static BatteryEstimator estimator;
-    static bool dirty = false;
-    static int64_t retryUs = 0;
-    const int64_t now = esp_timer_get_time();
+    auto& state = meter();
+    auto& calibration = state.calibration;
     const auto& record = calibration.record();
-    if (calibration.update(power, now)) {
-        dirty = true;
-        saved = false;
-    }
-    if (dirty && now >= retryUs) {
-        Preferences storage;
-        BatteryCalibration::Record check;
-        dirty = !storage.begin(PowerNamespace) ||
-                storage.putBytes(CalibrationKey, &record, sizeof(record)) != sizeof(record) ||
-                storage.getBytes(CalibrationKey, &check, sizeof(check)) != sizeof(check) ||
-                std::memcmp(&check, &record, sizeof(record)) != 0;
-        saved = !dirty;
-        retryUs = dirty ? now + 60000000 : 0;
-    }
+    const int64_t now = esp_timer_get_time();
+    if (calibration.update(power, now)) state.saved = false;
+    if (!state.saved && now >= state.retryUs) state.persist(now);
 
+    power.dischargeSamples = record.dischargeCount;
+    if (record.dischargeCount) power.lastDischargeMah = record.discharges[record.dischargeCount - 1];
     power.fullReferenceMah = record.referenceMah;
     power.lastFullMah = record.lastFullMah();
     power.calibrationSamples = record.count;
     power.calibrationPhase = record.phase == BatteryCalibration::Discharge ? "Discharge" :
                              record.phase == BatteryCalibration::Recharge ? "Recharge" : "Wait for full";
     power.calibrationSettled = calibration.settled();
-    power.calibrationSaved = saved;
-    estimator.update(power, now, power.calibrationSettled);
+    power.calibrationSaved = state.saved;
+    state.estimator.update(power, now, power.calibrationSettled);
 }
 
 int readCapacity(uint8_t reg)
@@ -92,6 +114,13 @@ int readCapacity(uint8_t reg)
     const int value = BoardIO::readRegister(Board::FuelGaugeAddress, reg, 2);
     return value >= 0 && value < UINT16_MAX ? value : -1;
 }
+}
+
+void saveBatteryDischarge(const PowerStatus& sample)
+{
+    if (sample.charge != ChargeState::Battery || sample.dischargeMah < 0) return;
+    auto& state = meter();
+    if (state.calibration.learnDischarge(sample.dischargeMah)) state.persist(esp_timer_get_time());
 }
 
 PowerStatus readPowerStatus()

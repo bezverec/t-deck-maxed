@@ -3,6 +3,7 @@
 #include "battery_estimator.h"
 
 #include <cassert>
+#include <cstddef>
 
 namespace {
 using Calibration = BatteryCalibration;
@@ -50,7 +51,7 @@ void cycle(Calibration& cal, int endpoint)
 
 int main()
 {
-    static_assert(sizeof(Calibration::Record) == 14, "Preserve cycles-v1 storage layout");
+    static_assert(offsetof(Calibration::Record, dischargeCount) == 14, "Preserve cycles-v1 storage layout");
     Calibration::Record saved;
     saved.referenceMah = 967;
     saved.count = 1;
@@ -58,18 +59,18 @@ int main()
     Calibration migrated(saved);
     auto full = sample(State::Complete, 0, 1562);
     assert(read(migrated, full));
-    assert(migrated.record().referenceMah == 1500 && migrated.record().count == 1);
+    assert(migrated.record().referenceMah == 1310 && migrated.record().count == 1);
     assert(migrated.record().lastFullMah() == 1562 && migrated.record().phase == Calibration::Discharge);
     migrated = Calibration(migrated.record());
     assert(!read(migrated, full));
     complete(migrated, 1560);
     assert(migrated.record().count == 1 && migrated.record().lastFullMah() == 1562);
     cycle(migrated, 1549);
-    assert(migrated.record().count == 2 && migrated.record().referenceMah == 1500);
+    assert(migrated.record().count == 2 && migrated.record().referenceMah == 1310);
     cycle(migrated, 1550);
-    assert(migrated.record().referenceMah == 1530 && migrated.record().lastFullMah() == 1550);
+    assert(migrated.record().referenceMah == 1310 && migrated.record().lastFullMah() == 1550);
     migrated = Calibration(migrated.record());
-    assert(!read(migrated, full) && migrated.record().referenceMah == 1530);
+    assert(!read(migrated, full) && migrated.record().referenceMah == 1310);
 
     saved.phase = Calibration::WaitForFull;
     saved.count = 2;
@@ -77,16 +78,16 @@ int main()
     Calibration waiting(saved);
     assert(read(waiting, full) && waiting.record().phase == Calibration::WaitForFull);
     complete(waiting, 1490);
-    assert(waiting.record().count == 3 && waiting.record().referenceMah == 1510);
+    assert(waiting.record().count == 3 && waiting.record().referenceMah == 1310);
 
     Calibration cal({});
-    assert(Calibration::valid(cal.record()) && cal.record().referenceMah == 1500);
+    assert(Calibration::valid(cal.record()) && cal.record().referenceMah == 1310);
     assert(cal.record().lastFullMah() == -1);
     read(cal, sample(State::Complete, -35, 1309));
     read(cal, sample(State::Complete, -35, 1309, 3900), 60);
-    assert(!cal.settled() && cal.record().referenceMah == 1500);
+    assert(!cal.settled() && cal.record().referenceMah == 1310);
     complete(cal, 1309);
-    assert(Calibration::valid(cal.record()) && cal.record().referenceMah == 1500);
+    assert(Calibration::valid(cal.record()) && cal.record().referenceMah == 1310);
     assert(cal.record().count == 0);
 
     // A long gap, incomplete discharge, then USB top-ups are not cycles.
@@ -97,7 +98,7 @@ int main()
         read(cal, sample(State::Charging, 400, 900), 60);
         complete(cal, 951);
     }
-    assert(cal.record().count == 0 && cal.record().referenceMah == 1500);
+    assert(cal.record().count == 0 && cal.record().referenceMah == 1310);
     for (int i = 0; i <= 12; ++i) read(cal, sample(State::Charging, -300, 900), 300);
     assert(cal.record().phase == Calibration::Discharge);
     for (int i = 0; i <= 12; ++i) read(cal, sample(State::Battery, -300, 600), 300);
@@ -108,9 +109,9 @@ int main()
     assert(cal.record().count == 0 && cal.record().phase == Calibration::Discharge);
     cycle(cal, 951);
     cycle(cal, 2950);
-    assert(cal.record().count == 2 && cal.record().referenceMah == 1500);
+    assert(cal.record().count == 2 && cal.record().referenceMah == 1310);
     cycle(cal, 967);
-    assert(cal.record().count == 3 && cal.record().referenceMah == 1470);
+    assert(cal.record().count == 3 && cal.record().referenceMah == 1310);
     cycle(cal, 960);
     cycle(cal, 962);
     cycle(cal, 963);
@@ -120,28 +121,43 @@ int main()
     bad.count = 6;
     assert(!Calibration::valid(bad));
 
-    // At 5-second cadence the observed 72% must not jump to full, even
-    // after a valid charger completion at 951 mAh. Allow steady catch-up.
+    // The previous three full gauge readings cannot drive the new reference.
     Calibration::Record legacy;
-    legacy.referenceMah = 1309;
+    legacy.referenceMah = 1530;
     legacy.count = 3;
-    legacy.samples[0] = legacy.samples[1] = legacy.samples[2] = 1309;
+    legacy.samples[0] = 1562;
+    legacy.samples[1] = 1616;
+    legacy.samples[2] = 913;
+    legacy.phase = Calibration::Recharge;
     Calibration usb(legacy);
+    auto s = sample(State::Charging, 480, 100, 3700);
+    assert(read(usb, s));
+    assert(usb.record().referenceMah == 1310 && usb.record().count == 3);
+    assert(usb.record().phase == Calibration::Recharge && usb.record().lastFullMah() == 913);
     BatteryEstimator meter;
-    auto s = sample(State::Charging, 261, 941, 4197);
-    s.fullReferenceMah = legacy.referenceMah;
-    read(usb, s);
+    s.fullReferenceMah = usb.record().referenceMah;
     meter.update(s, now);
-    assert(s.batteryPercent == 72);
-    int last = s.batteryPercent;
-    for (int i = 1; i <= 360; ++i) {
-        s = sample(State::Complete, -35, 951);
-        assert(!read(usb, s));
-        s.fullReferenceMah = usb.record().referenceMah;
-        meter.update(s, now, usb.settled());
-        assert(s.batteryPercent <= last + 1);
-        if (i == 60) assert(s.batteryPercent <= 77);
-        last = s.batteryPercent;
-    }
-    assert(last == 100 && usb.record().referenceMah == 1309);
+    s = sample(State::Complete, 0, 913);
+    s.fullReferenceMah = 1310;
+    read(usb, s);
+    read(usb, s, 59);
+    meter.update(s, now, usb.settled());
+    assert(!usb.settled() && s.batteryPercent < 100);
+    read(usb, s, 1);
+    meter.update(s, now, usb.settled());
+    assert(usb.settled() && s.batteryPercent == 100 && s.estimatedMah == 1310);
+    assert(usb.record().dischargeCount == 0);
+    assert(!usb.learnDischarge(0) && !usb.learnDischarge(3001));
+    assert(usb.learnDischarge(1309) && usb.learnDischarge(1312));
+    assert(usb.record().referenceMah == 1310);
+    assert(usb.learnDischarge(1314) && usb.record().referenceMah == 1312);
+    assert(usb.learnDischarge(1450) && usb.record().referenceMah == 1313);
+    assert(usb.learnDischarge(1500) && usb.learnDischarge(1600));
+    assert(usb.record().dischargeCount == 5 && usb.record().discharges[0] == 1312);
+    assert(usb.record().referenceMah == 1340);
+    Calibration restored(usb.record());
+    assert(!read(restored, s) && restored.record().referenceMah == 1340);
+    bad = usb.record();
+    bad.dischargeCount = 6;
+    assert(!Calibration::valid(bad));
 }

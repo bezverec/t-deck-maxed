@@ -6,6 +6,15 @@ namespace {
 constexpr int64_t SettleUs = 60LL * 1000000;
 constexpr int64_t MaxGapUs = 600LL * 1000000;
 
+void append(uint16_t* values, unsigned count, int mah)
+{
+    if (count == BatteryCalibration::Window) {
+        std::move(values + 1, values + count, values);
+        --count;
+    }
+    values[count] = mah;
+}
+
 bool validMah(int mah)
 {
     return mah >= 500 && mah <= 3000;
@@ -18,28 +27,31 @@ bool BatteryCalibration::valid(const Record& saved)
     for (int i = 0; i < saved.count; ++i) {
         if (!validMah(saved.samples[i])) return false;
     }
+    if (saved.dischargeCount > Window) return false;
+    for (unsigned i = 0; i < saved.dischargeCount; ++i) {
+        if (!validMah(saved.discharges[i])) return false;
+    }
     return true;
 }
 
-void BatteryCalibration::learn(int mah)
+bool BatteryCalibration::learnDischarge(int mah)
 {
-    if (record_.count == Window) {
-        std::move(record_.samples + 1, record_.samples + Window, record_.samples);
-        --record_.count;
-    }
-    record_.samples[record_.count++] = mah;
-    if (record_.count < 3) return;
+    if (!validMah(mah)) return false;
+    append(record_.discharges, record_.dischargeCount, mah);
+    if (record_.dischargeCount < Window) ++record_.dischargeCount;
+    if (record_.dischargeCount < 3) return true;
 
     // One bad endpoint cannot dominate the target. Approach the median by
     // at most 2% per cycle, even if the gauge changes its internal scale.
     int sorted[Window];
-    const int n = record_.count;
-    std::copy_n(record_.samples, n, sorted);
+    const int n = record_.dischargeCount;
+    std::copy_n(record_.discharges, n, sorted);
     std::sort(sorted, sorted + n);
     const int median = (sorted[(n - 1) / 2] + sorted[n / 2]) / 2;
     const int ref = record_.referenceMah;
     const int step = ref / 50;
     record_.referenceMah = std::max(ref - step, std::min(ref + step, median));
+    return true;
 }
 
 bool BatteryCalibration::update(const PowerStatus& sample, int64_t nowUs)
@@ -48,10 +60,8 @@ bool BatteryCalibration::update(const PowerStatus& sample, int64_t nowUs)
     const bool continuous = lastUs_ >= 0 && gap >= 0 && gap <= MaxGapUs;
     const bool measured = sample.currentKnown && sample.voltageMv >= 0;
     const auto state = measured ? sample.charge : ChargeState::Unknown;
-    // Older records used a single gauge reading as their seed. Rebase only
-    // until the first median, preserving every endpoint and the current phase.
-    bool changed = record_.count < 3 && record_.referenceMah != NominalMah;
-    if (changed) record_.referenceMah = NominalMah;
+    bool changed = record_.dischargeCount < 3 && record_.referenceMah != DefaultMah;
+    if (changed) record_.referenceMah = DefaultMah;
     if (continuous && state == previousState_ && record_.phase != WaitForFull &&
         (state == ChargeState::Battery || state == ChargeState::Charging)) {
         // Count net charge only across known intervals on the same supply.
@@ -73,8 +83,7 @@ bool BatteryCalibration::update(const PowerStatus& sample, int64_t nowUs)
     previousMa_ = sample.averageCurrentMa;
 
     const bool complete = state == ChargeState::Complete && sample.voltageMv >= 4000 &&
-                          sample.averageCurrentMa >= -60 && sample.averageCurrentMa <= 60 &&
-                          validMah(sample.remainingMah);
+                          sample.averageCurrentMa >= -60 && sample.averageCurrentMa <= 60;
     if (!complete || !continuous) {
         completeSinceUs_ = -1;
         settled_ = false;
@@ -86,7 +95,10 @@ bool BatteryCalibration::update(const PowerStatus& sample, int64_t nowUs)
     settled_ = true;
     progressMah_ = 0;
     if (record_.phase != Discharge) {
-        if (record_.phase == WaitForFull) learn(sample.remainingMah);
+        if (record_.phase == WaitForFull && validMah(sample.remainingMah)) {
+            append(record_.samples, record_.count, sample.remainingMah);
+            if (record_.count < Window) ++record_.count;
+        }
         record_.phase = Discharge;
         changed = true;
     }
