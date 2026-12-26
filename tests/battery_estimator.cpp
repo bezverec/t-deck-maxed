@@ -60,6 +60,36 @@ int main()
     auto empty = discharge(300, -100, 50400);
     assert(empty.estimatedMah == 0 && empty.dischargeMah == 1400);
 
+    // The charger can resume maintenance while still plugged in hours after
+    // completion. Only a supply change after starting on battery is a reconnect.
+    BatteryEstimator topup;
+    full(topup);
+    auto tick = sample(4140, 360, 1372);
+    topup.update(tick, 120 * Second);
+    assert(tick.batteryPercent == 99 && tick.fromFull);
+    tick = sample(4090, -72, 1396);
+    topup.update(tick, 130 * Second);
+    topup.update(tick, 430 * Second);
+    assert(tick.dischargeMah == 6);
+    tick.currentKnown = false;
+    topup.update(tick, 435 * Second);
+    assert(tick.dischargeMah == -1);
+    tick.currentKnown = true;
+    topup.update(tick, 440 * Second);
+    assert(tick.dischargeMah == 6 && tick.cycleIssue == CycleResult::Eligible);
+    auto broken = topup;
+    tick.currentKnown = false;
+    broken.update(tick, 445 * Second);
+    tick.currentKnown = true;
+    broken.update(tick, 460 * Second);
+    assert(tick.dischargeMah == -1 && tick.cycleIssue == CycleResult::MissingReading);
+    tick.charge = ChargeState::External;
+    tick.currentKnown = false;
+    topup.update(tick, 445 * Second);
+    tick = sample(4000, -72, 1200);
+    topup.update(tick, 450 * Second);
+    assert(tick.cycleIssue == CycleResult::Reconnected && tick.dischargeMah < 0);
+
     meter = BatteryEstimator{};
     full(meter);
     s = sample(4100, -120, 0);
@@ -91,7 +121,7 @@ int main()
     assert(s.batteryPercent == 99 && s.estimatedMah == 1310);
     s = sample(3850, -100, 0);
     meter.update(s, 2410 * Second);
-    assert(s.dischargeMah == -1 && s.fromFull);
+    assert(s.dischargeMah == -1 && s.fromFull && s.cycleIssue == CycleResult::Reconnected);
     s.voltageMv = 3200;
     meter.update(s, 2710 * Second);
     assert(s.batteryPercent == -1);

@@ -1,12 +1,10 @@
 #include "power_status.h"
 
-#include <Preferences.h>
 #include <esp_timer.h>
-#include <cstring>
-#include <cstddef>
 
 #include "battery_calibration.h"
 #include "battery_estimator.h"
+#include "battery_store.h"
 #include "board_io.h"
 #include "board_pins.h"
 
@@ -21,8 +19,6 @@ constexpr uint8_t ChargerStatus = 0x0B;
 constexpr uint8_t InputPowerGood = 1U << 2;
 constexpr uint8_t OtgBusState = 7;
 constexpr int DefaultDesignMah = 3000;
-constexpr char PowerNamespace[] = "tdeck-power";
-constexpr char CalibrationKey[] = "cycles-v2";
 
 ChargeState decodeChargeStatus(uint8_t status)
 {
@@ -38,47 +34,17 @@ ChargeState decodeChargeStatus(uint8_t status)
     }
 }
 
-BatteryCalibration::Record loadCalibration(bool& savedToFlash)
-{
-    Preferences storage;
-    if (!storage.begin(PowerNamespace, true)) return {};
-    BatteryCalibration::Record saved;
-    if (storage.getBytesLength(CalibrationKey) == sizeof(saved) &&
-        storage.getBytes(CalibrationKey, &saved, sizeof(saved)) == sizeof(saved) &&
-        BatteryCalibration::valid(saved)) {
-        savedToFlash = true;
-        return saved;
-    }
-
-    // Migrate only the verified original prefix, retaining the USB history and phase.
-    constexpr auto legacySize = offsetof(BatteryCalibration::Record, dischargeCount);
-    static_assert(legacySize == 14, "cycles-v1 layout");
-    BatteryCalibration::Record legacy;
-    if (storage.getBytesLength("cycles-v1") == legacySize &&
-        storage.getBytes("cycles-v1", &legacy, legacySize) == legacySize &&
-        BatteryCalibration::valid(legacy)) {
-        legacy.referenceMah = BatteryCalibration::DefaultMah;
-        return legacy;
-    }
-    return {};
-}
-
 struct Meter {
-    bool saved = false;
-    BatteryCalibration calibration{loadCalibration(saved)};
+    BatteryStore storage{"tdeck-power", "/cycles-v3.bin"};
+    BatteryCalibration calibration{storage.load()};
     BatteryEstimator estimator;
     int64_t retryUs = 0;
 
-    void persist(int64_t now)
+    bool persist(int64_t now)
     {
-        const auto& record = calibration.record();
-        Preferences storage;
-        BatteryCalibration::Record check;
-        saved = storage.begin(PowerNamespace) &&
-                storage.putBytes(CalibrationKey, &record, sizeof(record)) == sizeof(record) &&
-                storage.getBytes(CalibrationKey, &check, sizeof(check)) == sizeof(check) &&
-                std::memcmp(&check, &record, sizeof(record)) == 0;
-        retryUs = saved ? 0 : now + 60000000;
+        calibration.advanceRevision();
+        retryUs = now + 60000000;
+        return storage.save(calibration.record());
     }
 };
 
@@ -94,8 +60,7 @@ void applyBatteryCalibration(PowerStatus& power)
     auto& calibration = state.calibration;
     const auto& record = calibration.record();
     const int64_t now = esp_timer_get_time();
-    if (calibration.update(power, now)) state.saved = false;
-    if (!state.saved && now >= state.retryUs) state.persist(now);
+    if (calibration.update(power, now) || (!state.storage.saved() && now >= state.retryUs)) state.persist(now);
 
     power.dischargeSamples = record.dischargeCount;
     if (record.dischargeCount) power.lastDischargeMah = record.discharges[record.dischargeCount - 1];
@@ -105,7 +70,10 @@ void applyBatteryCalibration(PowerStatus& power)
     power.calibrationPhase = record.phase == BatteryCalibration::Discharge ? "Discharge" :
                              record.phase == BatteryCalibration::Recharge ? "Recharge" : "Wait for full";
     power.calibrationSettled = calibration.settled();
-    power.calibrationSaved = state.saved;
+    power.calibrationSaved = state.storage.saved();
+    power.calibrationFallback = state.storage.fallback();
+    power.dischargeTotal = record.total;
+    power.lastResult = record.lastResult;
     state.estimator.update(power, now, power.calibrationSettled);
 }
 
@@ -116,14 +84,30 @@ int readCapacity(uint8_t reg)
 }
 }
 
-void saveBatteryDischarge(const PowerStatus& sample)
+const char* cycleLabel(CycleResult result)
 {
-    if (sample.charge != ChargeState::Battery || sample.dischargeMah < 0) return;
-    auto& state = meter();
-    if (state.calibration.learnDischarge(sample.dischargeMah)) state.persist(esp_timer_get_time());
+    switch (result) {
+    case CycleResult::Legacy: return "Legacy";
+    case CycleResult::Recorded: return "Recorded";
+    case CycleResult::NoFull: return "No full";
+    case CycleResult::MissingReading: return "Missing data";
+    case CycleResult::Gap: return "Gap";
+    case CycleResult::Reconnected: return "USB reconnected";
+    case CycleResult::OutOfRange: return "Out of range";
+    case CycleResult::Eligible: return "Eligible";
+    }
+    return "Unknown";
 }
 
-PowerStatus readPowerStatus()
+bool saveBatteryDischarge(const PowerStatus& sample)
+{
+    if (sample.charge != ChargeState::Battery || sample.calibrationSamples < 0) return false;
+    auto& state = meter();
+    state.calibration.finishDischarge(sample);
+    return state.persist(esp_timer_get_time());
+}
+
+PowerStatus readPowerStatus(bool calibrate)
 {
     PowerStatus power;
     const int voltage = BoardIO::readRegister(Board::FuelGaugeAddress, BatteryVoltage, 2);
@@ -154,6 +138,7 @@ PowerStatus readPowerStatus()
             break;
         }
     }
+    if (!calibrate) return power;
     if (power.designMah == DefaultDesignMah) {
         applyBatteryCalibration(power);
     } else if (power.designMah < 0) {

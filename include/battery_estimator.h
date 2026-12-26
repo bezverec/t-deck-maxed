@@ -11,8 +11,8 @@ private:
     double chargeMah_ = 0;
     double voltageMv_ = 0;
     int previousMa_ = 0;
-    bool previousKnown_ = false;
+    bool missed_ = false;
     bool anchored_ = false;
-    bool uninterrupted_ = false;
-    bool onBattery_ = false;
+    bool started_ = false;
+    CycleResult issue_ = CycleResult::NoFull;
 };

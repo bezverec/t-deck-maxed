@@ -15,6 +15,7 @@
 #include "mesh_inbox.h"
 #include "mesh_delivery.h"
 #include "mesh_text.h"
+#include "organizer_store.h"
 
 #include <cmath>
 
@@ -33,6 +34,7 @@ constexpr char OldSettingsKey[] = "settings-v2";
 constexpr char LegacySettingsKey[] = "settings-v1";
 constexpr char PrivateKeyName[] = "x25519-v1";
 constexpr char PeersKey[] = "peers-v1";
+constexpr char PeersFile[] = "/mesh-peers-v2.bin";
 constexpr char SecondaryKey[] = "secondary-v1";
 constexpr char MuteKey[] = "mute-v1";
 constexpr size_t LegacyFields = offsetof(Settings, externalAntenna);
@@ -112,7 +114,11 @@ struct PeerBook {
     uint8_t next;
 };
 PeerBook peers{};
+static_assert(sizeof(PeerBook) == 2436, "Preserve the peers-v1 layout");
 bool peersDirty = false;
+bool peerStoreError = false;
+bool peerMigration = false;
+bool peerFile = false;
 uint32_t nextPeerWrite = 0;
 mbedtls_hmac_drbg_context drbg;
 const MeshCrypto::Random Random{mbedtls_hmac_drbg_random, &drbg};
@@ -240,6 +246,7 @@ const MeshCrypto::Key* keyFor(uint32_t node)
 
 bool rememberPeer(uint32_t node, const MeshPacket::Received& packet, const char* name)
 {
+    if (peerStoreError && packet.hasPublicKey) return false;
     auto* entry = findPeer(node);
     if (entry && (!packet.hasPublicKey || entry->publicKey != packet.publicKey)) {
         // Keep the first known key for this node while it remains in the peer book.
@@ -502,35 +509,64 @@ bool load(Preferences& prefs, Settings& candidate)
     return false;
 }
 
-void loadPeers()
+bool validPeers()
+{
+    if (peers.next >= PeerCapacity) return false;
+    for (const auto& peer : peers.items) {
+        if (!peer.node) continue;
+        if (peer.node < 4 || peer.node == MeshPacket::Broadcast ||
+            !memchr(peer.name, '\0', sizeof(peer.name))) return false;
+    }
+    return true;
+}
+
+void releaseLegacyPeers()
 {
     Preferences prefs;
-    if (!prefs.begin(Namespace, true) || prefs.getBytesLength(PeersKey) != sizeof(peers)) {
-        return;
-    }
-    if (prefs.getBytes(PeersKey, &peers, sizeof(peers)) != sizeof(peers) || peers.next >= PeerCapacity) {
-        peers = {};
-        return;
-    }
-    for (auto& peer : peers.items) {
-        if (peer.node < 4 || peer.node == MeshPacket::Broadcast || !memchr(peer.name, '\0', sizeof(peer.name))) {
-            peer = {};
-        }
+    if (prefs.begin(Namespace, false)) {
+        peerMigration = prefs.isKey(PeersKey) && !prefs.remove(PeersKey);
     }
 }
 
-void savePeers(uint32_t now)
+void savePeers(uint32_t now, bool force = false)
 {
-    if (!peersDirty || !reached(now, nextPeerWrite)) {
-        return;
-    }
-    Preferences prefs;
-    if (prefs.begin(Namespace, false) && prefs.putBytes(PeersKey, &peers, sizeof(peers)) == sizeof(peers)) {
+    if (peerStoreError || !peersDirty || (!force && !reached(now, nextPeerWrite))) return;
+    if (validPeers() && OrganizerStore::writeRecord(PeersFile, &peers, sizeof(peers))) {
         peersDirty = false;
+        peerFile = true;
+        // Only release the old blob after an exact readback at the final path.
+        if (peerMigration) releaseLegacyPeers();
+        Serial.printf("Mesh peers | Verified %u | LittleFS\n", peerCount());
     } else {
         nextPeerWrite = now + 60000;
         Serial.println("Mesh | Could not save peer keys");
     }
+}
+
+void loadPeers()
+{
+    const auto result = OrganizerStore::readRecord(PeersFile, &peers, sizeof(peers));
+    if (result == OrganizerStore::Load::Valid && validPeers()) {
+        peerFile = true;
+        // Resume cleanup if power was lost after the atomic rename.
+        releaseLegacyPeers();
+        return;
+    }
+    peers = {};
+    Preferences prefs;
+    if (result == OrganizerStore::Load::Missing && prefs.begin(Namespace, true)) {
+        if (!prefs.isKey(PeersKey)) return;
+        if (prefs.getBytes(PeersKey, &peers, sizeof(peers)) == sizeof(peers) && validPeers()) {
+            prefs.end();
+            peerMigration = peersDirty = true;
+            savePeers(millis(), true);
+            return;
+        }
+    }
+    // Never overwrite unreadable pinned keys with an empty or partial cache.
+    peers = {};
+    peerStoreError = true;
+    Serial.println("Mesh peers | Storage unavailable");
 }
 
 uint8_t responseHops(const MeshPacket::Header& header)
@@ -1003,6 +1039,7 @@ const char* status()
 
 void printStatus()
 {
+    printPeerStatus();
     const auto modem = profile(config.preset, config.frequencySlot);
     Serial.printf("Mesh | %s | EU_868 %.3f MHz | %s | TX %s | Hops %u | Min gap %u s | Node info %u min | %u dBm | Boost %s | Preview %s\n",
                   status(), modem.frequencyMHz, channelName(config.preset), config.transmit ? "on" : "off",
@@ -1023,6 +1060,13 @@ void printStatus()
                   modem.slot, config.frequencySlot ? "fixed" : "auto", config.transmit ? "enabled" : "TX off",
                   static_cast<unsigned long>(ackSent), static_cast<unsigned long>(ackSkipped),
                   config.publicRelay ? "on" : "off", static_cast<unsigned long>(relayed));
+}
+
+void printPeerStatus()
+{
+    Serial.printf("Mesh peers | Count %u | Store %s | Pending %s | Legacy %s\n", peerCount(),
+                  peerStoreError ? "error" : peerFile ? "LittleFS" : peerMigration ? "NVS" : "empty",
+                  peersDirty ? "yes" : "no", peerMigration ? "yes" : "no");
 }
 
 unsigned messageCount()
@@ -1048,6 +1092,11 @@ void markRead(unsigned offset)
 void flushInbox(bool force)
 {
     inbox.flush(force);
+}
+
+void flushPeers()
+{
+    savePeers(millis(), true);
 }
 
 uint32_t revision()

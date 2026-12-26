@@ -27,7 +27,8 @@ bool BatteryCalibration::valid(const Record& saved)
     for (int i = 0; i < saved.count; ++i) {
         if (!validMah(saved.samples[i])) return false;
     }
-    if (saved.dischargeCount > Window) return false;
+    if (saved.dischargeCount > Window || saved.lastResult > CycleResult::OutOfRange ||
+        saved.dischargeCount != std::min<uint32_t>(Window, saved.total)) return false;
     for (unsigned i = 0; i < saved.dischargeCount; ++i) {
         if (!validMah(saved.discharges[i])) return false;
     }
@@ -38,6 +39,8 @@ bool BatteryCalibration::learnDischarge(int mah)
 {
     if (!validMah(mah)) return false;
     append(record_.discharges, record_.dischargeCount, mah);
+    if (record_.total < UINT32_MAX) ++record_.total;
+    record_.lastResult = CycleResult::Recorded;
     if (record_.dischargeCount < Window) ++record_.dischargeCount;
     if (record_.dischargeCount < 3) return true;
 
@@ -52,6 +55,12 @@ bool BatteryCalibration::learnDischarge(int mah)
     const int step = ref / 50;
     record_.referenceMah = std::max(ref - step, std::min(ref + step, median));
     return true;
+}
+
+void BatteryCalibration::finishDischarge(const PowerStatus& sample)
+{
+    if (sample.dischargeMah < 0) record_.lastResult = sample.cycleIssue;
+    else if (!learnDischarge(sample.dischargeMah)) record_.lastResult = CycleResult::OutOfRange;
 }
 
 bool BatteryCalibration::update(const PowerStatus& sample, int64_t nowUs)

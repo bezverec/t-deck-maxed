@@ -12,9 +12,13 @@ Keep USB connected for a minute after **Charged** appears. The charger must repo
 
 The bar shows voltage when the estimate is empty or unavailable, or when filtered voltage on battery power falls to 3.40 V or less. The independent shutdown guard still uses measured voltage.
 
-The firmware records usable capacity after an uninterrupted discharge from confirmed full charge to normal low-voltage shutdown. Reconnecting USB during discharge, restarting, missing current readings or an urgent shutdown can prevent a measurement. After three complete discharges the reference moves toward the median of the latest three to five measurements by at most 2% per cycle.
+The firmware records usable capacity after an uninterrupted discharge from confirmed full charge to normal low-voltage shutdown. Charger maintenance before the first unplug keeps the measurement eligible. Reconnecting USB during discharge, restarting, losing current readings or an urgent shutdown can prevent a measurement. A brief read failure can be bridged when valid readings are at most 15 seconds apart. After three complete discharges the reference moves toward the median of the latest three to five measurements by at most 2% per cycle.
 
 USB serial `b` reports **Battery integration** with the starting point, the ongoing discharge in mAh when eligible, the last complete discharge and the retained cycle count. **Battery calibration** retains the older gauge samples and phase for diagnostics. They no longer adjust the reference. **Saved** confirms a valid load or a matching readback from flash. Updating from v00.66.00 preserves those observations and starts a separate discharge history.
+
+From v00.67.01, **Diagnostics → Cycles** counts accepted discharges, starting with the number retained at upgrade. An exclamation mark indicates an unsaved change. Send `@` over USB on Home or Diagnostics to see the total, the five-sample window, the previous shutdown result and current eligibility. **Legacy** means the older record had no shutdown reason. If NVS cannot save a calibration, the device verifies a backup on internal LittleFS and loads the newest valid revision at startup.
+
+The same command reports the number of saved or pending LoRa peers. The firmware migrates the 32-slot public key cache to internal LittleFS and frees the old NVS entry after verifying the copy. The device identity remains in NVS. A storage error blocks replacement of unreadable keys.
 
 Open **Settings → Notifications** for separate **Calls**, **SMS**, and **LoRa** profiles. Each profile saves its own vibration switch and one of **Silent**, **Beep**, **Chime**, or **Melody**. All three profiles start silent with vibration off. The **T Test** button plays the selected profile locally. Alerts use the volume and speaker or headphone setting under **Audio**. Call alerts repeat while ringing and stop when the call is answered, declined, or ended. SMS and LoRa alerts play once per reception and work on the **Normal** lock screen. Message sounds use the audio output when it is free.
 
@@ -292,7 +296,7 @@ Open Diagnostics from Home or press **D** from the Wi-Fi list or IP screen. Pres
 Open **Diagnostics → K Storage** to see capacity, used and free space, and usage bars. Press **R** or tap **Refresh** to read the values again. **Del** returns to Diagnostics. Over USB, send `dk` from Home and `?` for the last reading.
 
 - **microSD** shows usable filesystem space and the size of the active battery log. If the card is missing, use **Files → Rescan** after inserting it.
-- **Organizer** holds notes and calendar data. **Settings (NVS)** counts storage entries. A setting can occupy several entries.
+- **Organizer** holds notes, calendar data, LoRa peers and any fallback battery record. **Settings (NVS)** counts storage entries. A setting can occupy several entries.
 - **Firmware slot** shows the running application and its partition limit. The chip also reserves space for other partitions, so free firmware space cannot be used for notes or files.
 
 ### Automatic low-battery shutdown

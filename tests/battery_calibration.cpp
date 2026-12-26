@@ -4,6 +4,7 @@
 
 #include <cassert>
 #include <cstddef>
+#include <initializer_list>
 
 namespace {
 using Calibration = BatteryCalibration;
@@ -52,6 +53,22 @@ void cycle(Calibration& cal, int endpoint)
 int main()
 {
     static_assert(offsetof(Calibration::Record, dischargeCount) == 14, "Preserve cycles-v1 storage layout");
+    static_assert(offsetof(Calibration::Record, lastResult) == 26, "Preserve cycles-v2 storage layout");
+    Calibration history({});
+    for (int mah : {1299, 1334, 1308, 1314, 1331}) {
+        assert(history.learnDischarge(mah));
+        history = Calibration(history.record());
+    }
+    assert(history.record().total == 5 && history.record().referenceMah == 1314);
+    PowerStatus end;
+    end.cycleIssue = CycleResult::Reconnected;
+    history.finishDischarge(end);
+    assert(history.record().total == 5 && history.record().lastResult == CycleResult::Reconnected);
+    end.dischargeMah = 1331; // Even identical consecutive measurements count.
+    history.finishDischarge(end);
+    assert(history.record().total == 6 && history.record().dischargeCount == 5);
+    assert(history.record().discharges[0] == 1334 && history.record().referenceMah == 1331);
+    assert(history.record().lastResult == CycleResult::Recorded && Calibration::valid(history.record()));
     Calibration::Record saved;
     saved.referenceMah = 967;
     saved.count = 1;

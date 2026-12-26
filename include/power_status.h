@@ -3,6 +3,8 @@
 #include <stdint.h>
 
 enum class ChargeState { Unknown, Battery, External, Charging, Complete };
+enum class CycleResult : uint8_t { Legacy, Recorded, NoFull, Gap, MissingReading, Reconnected, OutOfRange, Eligible };
+const char* cycleLabel(CycleResult result);
 
 struct PowerStatus {
     int voltageMv = -1;
@@ -14,6 +16,10 @@ struct PowerStatus {
     int dischargeMah = -1;
     int dischargeSamples = 0;
     int lastDischargeMah = -1;
+    uint32_t dischargeTotal = 0;
+    CycleResult lastResult = CycleResult::Legacy;
+    CycleResult cycleIssue = CycleResult::NoFull;
+    bool calibrationFallback = false;
     int fullChargeMah = -1;
     int designMah = -1;
     int fullReferenceMah = 0;
@@ -28,5 +34,5 @@ struct PowerStatus {
     uint8_t chargerAddress = 0;
 };
 
-PowerStatus readPowerStatus();
-void saveBatteryDischarge(const PowerStatus& sample);
+PowerStatus readPowerStatus(bool calibrate = true);
+bool saveBatteryDischarge(const PowerStatus& sample);

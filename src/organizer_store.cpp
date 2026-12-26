@@ -3,6 +3,9 @@
 #include <LittleFS.h>
 #include <Arduino.h>
 #include <esp_partition.h>
+#include <esp_crc.h>
+#include <cerrno>
+#include <cstring>
 #include <algorithm>
 #include <stdio.h>
 
@@ -63,5 +66,52 @@ bool write(const char* path, const void* data, size_t size)
 bool remove(const char* path)
 {
     return mounted && LittleFS.remove(path);
+}
+
+// Versioned paths, fixed-size payload and trailing CRC. Compare in chunks so
+// verifying the complete peer book does not require a second copy on the stack.
+static Load checkRecord(const char* path, void* dest, const void* expected, size_t size)
+{
+    if (!mounted) return Load::Error;
+    char name[64];
+    if (snprintf(name, sizeof(name), "%s%s", MountPoint, path) >= int(sizeof(name))) return Load::Error;
+    FILE* file = fopen(name, "rb");
+    if (!file) return errno == ENOENT ? Load::Missing : Load::Error;
+    uint32_t crc = 0, stored = 0;
+    size_t pos = 0;
+    uint8_t bytes[128];
+    while (pos < size) {
+        const size_t n = std::min(size - pos, sizeof(bytes));
+        if (fread(bytes, 1, n, file) != n ||
+            (expected && memcmp(bytes, static_cast<const uint8_t*>(expected) + pos, n))) break;
+        if (dest) memcpy(static_cast<uint8_t*>(dest) + pos, bytes, n);
+        crc = esp_crc32_le(crc, bytes, n);
+        pos += n;
+    }
+    const bool valid = pos == size && fread(&stored, sizeof(stored), 1, file) == 1 &&
+                       stored == crc && fgetc(file) == EOF && !ferror(file);
+    fclose(file);
+    return valid ? Load::Valid : Load::Error;
+}
+
+Load readRecord(const char* path, void* data, size_t size)
+{
+    return checkRecord(path, data, nullptr, size);
+}
+
+bool writeRecord(const char* path, const void* data, size_t size)
+{
+    if (!mounted) return false;
+    FILE* file = fopen(TemporaryFile, "wb");
+    if (!file) return false;
+    const uint32_t crc = esp_crc32_le(0, static_cast<const uint8_t*>(data), size);
+    const bool written = fwrite(data, 1, size, file) == size && fwrite(&crc, sizeof(crc), 1, file) == 1;
+    const int closed = fclose(file);
+    if (!written || closed || checkRecord(Temporary, nullptr, data, size) != Load::Valid ||
+        !LittleFS.rename(Temporary, path)) {
+        LittleFS.remove(Temporary);
+        return false;
+    }
+    return checkRecord(path, nullptr, data, size) == Load::Valid;
 }
 }

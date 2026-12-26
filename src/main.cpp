@@ -125,7 +125,7 @@ constexpr int LockClockHeight = 80;
 constexpr int ClockReadoutTop = 72;
 constexpr int ClockReadoutHeight = 34;
 constexpr char FirmwareName[] = "T-Deck MAXed";
-constexpr char FirmwareVersion[] = "v00.67.00";
+constexpr char FirmwareVersion[] = "v00.67.01";
 constexpr Ui::Rect HomeButton{8, 4, 30, 30};
 constexpr Ui::Rect NotificationSlots[] = {{91, 0, 25, 16}, {116, 0, 25, 16}, {141, 0, 25, 16}, {166, 0, 25, 16}};
 constexpr Screen NotificationScreens[] = {Screen::Phone, Screen::Sms, Screen::Mesh, Screen::Reminders};
@@ -1633,10 +1633,11 @@ void drawDiagnostics()
     display.print(chargeLabel());
     drawLine(157, "Ref: " + batteryValue(power.fullReferenceMah > 0 ? power.fullReferenceMah : -1) +
                   " mAh  " + (power.fromFull ? "From full" : "Provisional"));
-    drawLine(168, "Last discharge: " + batteryValue(power.lastDischargeMah) + " mAh");
+    drawLine(168, "Last: " + batteryValue(power.lastDischargeMah) + " mAh");
     if (power.calibrationSamples >= 0) {
-        display.setCursor(192, 168);
-        display.printf("(%d/%d)", power.dischargeSamples, BatteryCalibration::Window);
+        display.setCursor(112, 168);
+        display.printf("Cycles: %lu%s", static_cast<unsigned long>(power.dischargeTotal),
+                       power.calibrationSaved ? "" : " !");
     }
     display.drawFastHLine(12, 179, display.width() - 24, GxEPD_BLACK);
     drawLine(184, String("GPS: ") + Gps::label(displayedGps.state));
@@ -2318,7 +2319,9 @@ void checkBootBattery()
     // battery even the startup load can cause another reset.
     for (int i = 0; i < 3; ++i) {
         if (i) delay(500);
-        const auto sample = monitoredPower();
+        // Check the cell before mounting flash. Load calibration only after
+        // the fallback record on LittleFS can be read.
+        const auto sample = readPowerStatus(false);
         if (!BatteryGuard::low(sample)) return;
     }
     Serial.println("Power off | Low battery at boot");
@@ -2352,11 +2355,13 @@ void checkBootBattery()
     audio.updateStorage();
     AudioCodec::stop();
     if (lowBatteryShutdown && !urgent) {
+        if (power.calibrationSamples >= 0 && !saveBatteryDischarge(power))
+            Serial.println("Cycle | Storage error");
         BatteryHistory::sample(esp_timer_get_time(), DeviceClock::utcNow(), power, true);
-        saveBatteryDischarge(power);
     }
     CardRecordings::unmount();
     MeshRadio::setSuspended(true);
+    if (!urgent) MeshRadio::flushPeers();
     MeshRadio::flushInbox(true);
     if (settings.gpsEnabled()) Gps::suspend();
     if (modemRailEnabled) {
@@ -3716,6 +3721,16 @@ void handleTouch()
     }
 }
 
+void printCycleStatus()
+{
+    Serial.printf("Cycle | Total %lu | Last %d | Ref %d | %s | %s\n",
+                  static_cast<unsigned long>(power.dischargeTotal), power.lastDischargeMah,
+                  power.fullReferenceMah, cycleLabel(power.lastResult),
+                  !power.calibrationSaved ? "unsaved" : power.calibrationFallback ? "LittleFS" : "NVS");
+    Serial.printf("Cycle | Now %s | Window %d/%d | %s\n", cycleLabel(power.cycleIssue),
+                  power.dischargeSamples, BatteryCalibration::Window, FirmwareVersion);
+}
+
 void pollInputs()
 {
     if (keypadReady) {
@@ -3753,6 +3768,10 @@ void pollInputs()
         } else if (screen == Screen::Home && ch == '?') {
             Serial.printf("Home | Tile %d/%d | %s\n", selectedApp + 1, AppCount,
                           screenName(appScreen(homeLayout.appAt(selectedApp))));
+        } else if ((screen == Screen::Home || screen == Screen::Diagnostics) && raw == '@') {
+            updateStatusBar(true);
+            printCycleStatus();
+            MeshRadio::printPeerStatus();
         } else if (screen == Screen::Home && raw == 'Z') {
             handleKey({'z', 0, 0}, InputSource::Usb);
         } else if (screen == Screen::Bluetooth && ch != 'b') {
@@ -3931,6 +3950,7 @@ void pollInputs()
                 Serial.printf("Battery calibration | Samples: %d/%d | Phase: %s | Settled: %s | Saved: %s\n",
                               power.calibrationSamples, BatteryCalibration::Window, power.calibrationPhase,
                               power.calibrationSettled ? "yes" : "no", power.calibrationSaved ? "yes" : "no");
+                printCycleStatus();
             }
         } else if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Ntp ||
                    screen == Screen::WeatherPlace) {
